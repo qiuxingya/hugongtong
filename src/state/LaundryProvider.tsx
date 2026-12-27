@@ -77,6 +77,7 @@ export interface SavedLaundryDevice {
 }
 
 export interface SavedLaundryDeviceStatus {
+  stale?: boolean
   statusText: string
   tone: 'green' | 'amber' | 'indigo' | 'grey'
   updatedAt: number
@@ -522,9 +523,11 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!hydrated || !ujingSession || !activeUjingOrderId) return undefined
+    let pending = false
     const timer = setInterval(() => {
       const session = ujingSessionRef.current
-      if (!session) return
+      if (!session || pending) return
+      pending = true
       void U.fetchUjingWasherOrder(session, activeUjingOrderId)
         .then((detail) => {
           if (ujingOrderRef.current?.orderId === detail.orderId) {
@@ -537,6 +540,7 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
             void clearUjingState(err.message || 'U净登录已过期，请重新登录。')
           }
         })
+        .finally(() => { pending = false })
     }, 8000)
     return () => clearInterval(timer)
   }, [activeUjingOrderId, clearUjingState, hydrated, ujingSession])
@@ -938,9 +942,11 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!hydrated || !shSession || !activeShSerial) return undefined
+    let pending = false
     const poll = async () => {
       const session = shSessionRef.current
-      if (!session) return
+      if (!session || pending) return
+      pending = true
       try {
         const detail = await S.fetchShehuitongOrder(session, activeShSerial)
         if (shOrderRef.current?.serial === detail.serial) {
@@ -963,6 +969,8 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
         if (err instanceof S.ShehuitongError && err.authInvalid) {
           void clearShState(err.message || '社慧通登录已过期，请重新登录。')
         }
+      } finally {
+        pending = false
       }
     }
     const timer = setInterval(() => {
@@ -1150,7 +1158,9 @@ export function LaundryProvider({ children }: { children: ReactNode }) {
             await clearUjingState(err.message || 'U净登录已过期，请重新登录。')
             return
           }
-          if (!previous) {
+          if (previous) {
+            setDeviceStatus(device.id, { ...previous, stale: true })
+          } else {
             setDeviceStatus(device.id, {
               statusText: '状态未知',
               tone: 'grey',

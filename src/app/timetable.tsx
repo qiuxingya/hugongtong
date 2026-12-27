@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { useVisibleClock } from '../hooks/useVisibleClock'
+import { memo, useMemo, useState } from 'react'
 import { router } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import {
@@ -32,7 +33,7 @@ import {
   weekdayIndex,
 } from '../utils/date'
 import { isActive } from '../utils/course'
-import { buildPeriodTimes, findLiveAndNext, periodHour } from '../utils/schedule'
+import { buildPeriodTimes, courseFocusAt, prepareCourseDay, periodHour } from '../utils/schedule'
 import type { SelectedSession } from '../types'
 
 const TIME_WIDTH = 30
@@ -75,35 +76,67 @@ function layoutCourseText(
   return { fontSize, lineHeight, spare }
 }
 
+function EmptyTimetable() {
+  const { ehallLogged } = useUtility()
+  const { student, ehallSyncing, syncEhallTimetable } = useApp()
+  const { colors } = useTheme()
+  const styles = useStyles()
+  return (
+    <View style={styles.empty}>
+      <CloudDownload size={26} color={colors.indigo} />
+      <Text style={styles.emptyTitle}>
+        {ehallSyncing
+          ? '正在同步课表…'
+          : student
+            ? '本学期还没有课程'
+            : '还没有同步课表'}
+      </Text>
+      <Text style={styles.emptyText}>
+        {ehallLogged
+          ? ehallSyncing
+            ? '正在从办事大厅里的教务系统获取整学期课程，请稍候。'
+            : '课表会从办事大厅里的教务系统自动同步，也可以点击立即同步。'
+          : '请先登录湖北工程学院办事大厅，登录后自动同步课表。'}
+      </Text>
+      <PressableScale
+        onPress={() => {
+          if (!ehallLogged) {
+            router.push('/hbeu-login')
+            return
+          }
+          if (!ehallSyncing) syncEhallTimetable()
+        }}
+        style={styles.emptyButton}
+      >
+        <Text style={styles.emptyButtonText}>
+          {ehallLogged
+            ? ehallSyncing
+              ? '同步中…'
+              : '立即同步'
+            : '去登录办事大厅'}
+        </Text>
+      </PressableScale>
+    </View>
+  )
+}
+
 function TimetableScreen() {
   const {
     courses,
     schedule,
     semesterStart,
-    student,
     weather,
-    ehallSyncing,
     ehallSyncError,
-    syncEhallTimetable,
   } = useApp()
-  const { ehallLogged } = useUtility()
   const { colors, mode, courseColors } = useTheme()
   const styles = useStyles()
   const insets = useSafeAreaInsets()
   const { width } = useWindowDimensions()
-  const [now, setNow] = useState(() => new Date())
+  const now = useVisibleClock()
   const weekAnchor = `${semesterStart}|${schedule.weekStart}`
-  const [weekView, setWeekView] = useState(() => ({
-    anchor: `${semesterStart}|${schedule.weekStart}`,
-    week: Math.max(1, weekNumberFor(new Date(), semesterStart, schedule.weekStart)),
-  }))
+  const [weekView, setWeekView] = useState<{ anchor: string; week: number } | null>(null)
   const [selected, setSelected] = useState<SelectedSession | null>(null)
   const [cardArea, setCardArea] = useState(0)
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 60000)
-    return () => clearInterval(timer)
-  }, [])
 
   const times = useMemo(() => buildPeriodTimes(schedule), [schedule])
   const maxWeek = useMemo(
@@ -116,12 +149,9 @@ function TimetableScreen() {
       ),
     [courses],
   )
-  const currentWeek = Math.max(
-    1,
-    weekNumberFor(now, semesterStart, schedule.weekStart),
-  )
-  const week = weekView.anchor === weekAnchor ? weekView.week : currentWeek
-  const setWeek = (next: number) => setWeekView({ anchor: weekAnchor, week: next })
+  const currentWeek = Math.min(maxWeek, Math.max(1, weekNumberFor(now, semesterStart, schedule.weekStart)))
+  const week = weekView?.anchor === weekAnchor ? Math.min(maxWeek, weekView.week) : currentWeek
+  const setWeek = (next: number) => setWeekView(next === currentWeek ? null : { anchor: weekAnchor, week: next })
   const dates = useMemo(
     () => weekDates(week, semesterStart, schedule.weekStart),
     [week, semesterStart, schedule.weekStart],
@@ -167,10 +197,11 @@ function TimetableScreen() {
   const visiblePeriods = Math.min(times.length, lastUsedPeriod)
   const bodyHeight = Math.max(ROW_HEIGHT, visiblePeriods * ROW_HEIGHT)
 
-  const focus = useMemo(
-    () => findLiveAndNext(courses, semesterStart, times, now, schedule.weekStart),
-    [courses, semesterStart, times, now, schedule.weekStart],
+  const daySlots = useMemo(
+    () => prepareCourseDay(courses, semesterStart, times, todayIso, schedule.weekStart),
+    [courses, semesterStart, times, todayIso, schedule.weekStart],
   )
+  const focus = courseFocusAt(daySlots, now)
   const focusKey = focus.live
     ? `${focus.live.course.id}|${focus.live.session.day}|${focus.live.session.start}`
     : focus.next
@@ -303,41 +334,7 @@ function TimetableScreen() {
         </View>
 
         {courses.length === 0 ? (
-          <View style={styles.empty}>
-            <CloudDownload size={26} color={colors.indigo} />
-            <Text style={styles.emptyTitle}>
-              {ehallSyncing
-                ? '正在同步课表…'
-                : student
-                  ? '本学期还没有课程'
-                  : '还没有同步课表'}
-            </Text>
-            <Text style={styles.emptyText}>
-              {ehallLogged
-                ? ehallSyncing
-                  ? '正在从办事大厅里的教务系统获取整学期课程，请稍候。'
-                  : '课表会从办事大厅里的教务系统自动同步，也可以点击立即同步。'
-                : '请先登录湖北工程学院办事大厅，登录后自动同步课表。'}
-            </Text>
-            <PressableScale
-              onPress={() => {
-                if (!ehallLogged) {
-                  router.push('/hbeu-login')
-                  return
-                }
-                if (!ehallSyncing) syncEhallTimetable()
-              }}
-              style={styles.emptyButton}
-            >
-              <Text style={styles.emptyButtonText}>
-                {ehallLogged
-                  ? ehallSyncing
-                    ? '同步中…'
-                    : '立即同步'
-                  : '去登录办事大厅'}
-              </Text>
-            </PressableScale>
-          </View>
+          <EmptyTimetable />
         ) : visiblePeriods === 0 ? (
           <View style={styles.weekEmpty}>
             <Text style={styles.weekEmptyTitle}>本周暂无课程</Text>

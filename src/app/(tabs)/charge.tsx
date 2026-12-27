@@ -1,60 +1,24 @@
+import { useVisibleClock, useVisibleEffect } from '../../hooks/useVisibleClock'
+import { toNumber, formatMetric, latestReadings } from '../../features/charge/metrics'
+import { PowerChart } from '../../features/charge/PowerChart'
+import { useStyles } from '../../features/charge/styles'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
-import { router, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
+import { router, useLocalSearchParams, useRouter } from 'expo-router'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as Clipboard from 'expo-clipboard'
 import { StatusBar } from 'expo-status-bar'
 import { LinearGradient } from 'expo-linear-gradient'
-import {
-  Activity,
-  AlertTriangle,
-  ArrowLeftRight,
-  ChevronDown,
-  BatteryCharging,
-  Bookmark,
-  BookOpen,
-  Check,
-  CheckCircle2,
-  ChevronRight,
-  ClipboardPaste,
-  Clock,
-  Copy,
-  CreditCard,
-  Gauge,
-  KeyRound,
-  Link2,
-  MapPin,
-  PlugZap,
-  QrCode,
-  ReceiptText,
-  RefreshCw,
-  Shirt,
-  Square,
-  Unlink,
-  Wallet,
-  WashingMachine,
-  X,
-  Zap,
-} from 'lucide-react-native'
+import { Activity, AlertTriangle, ArrowLeftRight, ChevronDown, BatteryCharging, Bookmark, BookOpen, Check, CheckCircle2, ChevronRight, ClipboardPaste, Clock, Copy, CreditCard, KeyRound, Link2, MapPin, PlugZap, QrCode, ReceiptText, RefreshCw, Shirt, Square, Unlink, Wallet, WashingMachine, X, Zap } from 'lucide-react-native'
 import {
   ActivityIndicator,
   Linking,
   Pressable,
   ScrollView,
-  StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native'
-import Svg, {
-  Circle as SvgCircle,
-  Defs,
-  G,
-  Line,
-  LinearGradient as SvgLinearGradient,
-  Path,
-  Stop,
-  Text as SvgText,
-} from 'react-native-svg'
+
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Animated, {
   Extrapolation,
@@ -81,7 +45,6 @@ import { useTheme } from '../../state/ThemeProvider'
 import { useCharge, type BoundCharger } from '../../state/ChargeProvider'
 import { useLaundry } from '../../state/LaundryProvider'
 import * as W from '../../services/washpayer'
-import type { ThemeColors } from '../../theme'
 import { friendlyError } from '../../utils/errors'
 import { setScanHandler } from '../../utils/scanEvents'
 
@@ -109,25 +72,12 @@ function cleanDecimalText(text: string): string {
   return `${parts[0].slice(0, 4)}.${parts.slice(1).join('').slice(0, 2)}`
 }
 
-function toNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null
-  if (typeof value === 'string' && value.trim() === '-') return null
-  const num = Number(value)
-  return Number.isFinite(num) ? num : null
-}
-
 function firstNumber(...values: unknown[]): number | null {
   for (const value of values) {
     const num = toNumber(value)
     if (num !== null) return num
   }
   return null
-}
-
-function formatMetric(value: number | null, digits = 1): string {
-  if (value === null) return '--'
-  const fixed = value.toFixed(digits)
-  return fixed.replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1')
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -204,21 +154,6 @@ function formatRemainingTime(totalMinutes: number): string {
   const hours = Math.floor(mins / 60)
   const rest = mins % 60
   return rest > 0 ? `${hours} 小时 ${rest} 分` : `${hours} 小时`
-}
-
-function pickLatestPoint(points: W.WpPowerPoint[]): W.WpPowerPoint | null {
-  if (!points.length) return null
-  let latest = points[0]
-  for (const point of points) {
-    if ((point.time || '') >= (latest.time || '')) latest = point
-  }
-  return latest
-}
-
-function shortClock(value?: string): string {
-  if (!value) return ''
-  const match = /(\d{1,2}):(\d{2})/.exec(value)
-  return match ? `${match[1].padStart(2, '0')}:${match[2]}` : value
 }
 
 function formatTime(iso?: string): string {
@@ -326,7 +261,6 @@ export function ChargeScreen({ embedded = false, mode: embeddedMode }: { embedde
     contentOffset.value = withSpring(0, motion.spring)
   }, [contentOffset, contentOpacity, lifeProgress, lifeTab, motion])
 
-
   const balanceStyle = useAnimatedStyle(() => ({
     height: lifeProgress.value * balanceHeight,
     opacity: interpolate(lifeProgress.value, [0, 0.45, 1], [0, 0.7, 1], Extrapolation.CLAMP),
@@ -388,22 +322,34 @@ export function ChargeScreen({ embedded = false, mode: embeddedMode }: { embedde
     return () => clearTimeout(timer)
   }, [nav, params.openLogin])
 
-  useFocusEffect(
+  // 洗衣页只跟踪已有充电订单，切回充电页立即完整刷新。
+  const trackOrder = lifeTab === 'charge' || currentUse.length > 0
+  useVisibleEffect(
     useCallback(() => {
-      if (!token) return undefined
+      if (!token || !trackOrder) return undefined
+      let polling = false
+      async function poll() {
+        if (polling) return
+        polling = true
+        try {
+          await refreshCurrent()
+        } finally {
+          polling = false
+        }
+      }
       let timer: ReturnType<typeof setInterval> | null = null
       const startTimer = setTimeout(() => {
-        void refresh()
-        void refreshCurrent()
+        if (lifeTab === 'charge') void refresh()
+        else void poll()
         timer = setInterval(() => {
-          void refreshCurrent()
+          void poll()
         }, 8000)
       }, 250)
       return () => {
         clearTimeout(startTimer)
         if (timer) clearInterval(timer)
       }
-    }, [token, refresh, refreshCurrent]),
+    }, [token, trackOrder, lifeTab, refresh, refreshCurrent]),
   )
 
   const scanToCharge = useCallback(() => {
@@ -513,7 +459,6 @@ export function ChargeScreen({ embedded = false, mode: embeddedMode }: { embedde
             void W.wpStopCharge(token, { logicalCode, chargeIndex, orderNo })
               .then(() => {
                 appAlert('已发送停止指令', '设备会在几秒内停止，稍后刷新查看订单状态。')
-                void refreshCurrent()
                 void refresh()
               })
               .catch((err) => {
@@ -617,7 +562,6 @@ export function ChargeScreen({ embedded = false, mode: embeddedMode }: { embedde
                   onPress={() => {
                     if (lifeTab === 'charge') {
                       void refresh()
-                      void refreshCurrent()
                     } else {
                       setLaundryRefreshKey((value) => value + 1)
                     }
@@ -708,7 +652,6 @@ export function ChargeScreen({ embedded = false, mode: embeddedMode }: { embedde
               onPress={() => {
                 if (lifeTab === 'charge') {
                   void refresh()
-                  void refreshCurrent()
                 } else {
                   setLaundryRefreshKey((value) => value + 1)
                 }
@@ -1227,7 +1170,6 @@ export function ChargeScreen({ embedded = false, mode: embeddedMode }: { embedde
         logicalCode={target}
         onClose={() => setTarget(null)}
         onStarted={() => {
-          void refreshCurrent()
           void refresh()
         }}
       />
@@ -1439,7 +1381,6 @@ function ActiveChargeCard({
 }) {
   const { colors } = useTheme()
   const styles = useStyles()
-  const [now, setNow] = useState(() => Date.now())
   const [points, setPoints] = useState<W.WpPowerPoint[]>([])
   const [graphLoading, setGraphLoading] = useState(false)
   const [graphError, setGraphError] = useState<string | null>(null)
@@ -1451,22 +1392,20 @@ function ActiveChargeCard({
   )
   const startRaw = order.startTime ?? order.createdTime
   const startMs = parseOrderDate(startRaw)
+  const now = useVisibleClock(1000, startMs !== null).getTime()
   const usedTimeMin = toNumber(order.usedTime)
 
-  useEffect(() => {
-    if (startMs === null) return undefined
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [startMs])
-
-  useEffect(() => {
+  useVisibleEffect(useCallback(() => {
     if (!token || !logicalCode || !startRaw) {
       return undefined
     }
     let cancelled = false
     const port = order.port ?? order.chargeIndex ?? order.portName ?? ''
     const finishedRaw = order.finishedTime
+    let pending = false
     const run = async (showLoading: boolean) => {
+      if (pending) return
+      pending = true
       if (showLoading) setGraphLoading(true)
       try {
         const list = await W.wpActivePowerGraph(token, {
@@ -1491,6 +1430,7 @@ function ActiveChargeCard({
           }
         }
       } finally {
+        pending = false
         if (!cancelled && showLoading) setGraphLoading(false)
       }
     }
@@ -1500,8 +1440,7 @@ function ActiveChargeCard({
       cancelled = true
       clearInterval(timer)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, logicalCode, orderNo, String(startRaw ?? ''), String(order.finishedTime ?? '')])
+  }, [token, logicalCode, startRaw, order.finishedTime, order.port, order.chargeIndex, order.portName]))
 
   useEffect(() => {
     if (!token || !logicalCode) return undefined
@@ -1525,7 +1464,9 @@ function ActiveChargeCard({
         ? Math.floor(usedTimeMin * 60)
         : 0
 
-  const latestPoint = pickLatestPoint(points)
+  const { latestPoint, latestConsumePoint, latestLeftPoint } = useMemo(
+    () => latestReadings(points), [points],
+  )
   const power = firstNumber(order.power, latestPoint?.power2)
   const voltage = firstNumber(order.outputVoltage, order.voltage, latestPoint?.voltage2)
   const apiCurrent = firstNumber(order.outputElec, order.ampere, order.current)
@@ -1541,16 +1482,6 @@ function ActiveChargeCard({
       (order.workStatus !== undefined ? `状态 ${String(order.workStatus)}` : '充电中'),
   )
 
-  const latestConsumePoint = points.reduce<W.WpPowerPoint | null>((best, point) => {
-    if (toNumber(point.consume) === null) return best
-    if (!best || (point.time || '') >= (best.time || '')) return point
-    return best
-  }, null)
-  const latestLeftPoint = points.reduce<W.WpPowerPoint | null>((best, point) => {
-    if (toNumber(point.left_money) === null) return best
-    if (!best || (point.time || '') >= (best.time || '')) return point
-    return best
-  }, null)
   const usedMoneyRaw = firstNumber(
     order.consumeMoney,
     order.consume,
@@ -1758,285 +1689,6 @@ function ActiveChargeCard({
           )}
           <Text style={styles.stopBtnText}>停止充电</Text>
         </PressableScale>
-      </View>
-    </View>
-  )
-}
-
-function nicePowerMax(maxValue: number): { top: number; step: number } {
-  if (!Number.isFinite(maxValue) || maxValue <= 0) return { top: 30, step: 10 }
-  const rawStep = maxValue / 3
-  const magnitude = Math.pow(10, Math.floor(Math.log10(rawStep)))
-  const candidates = [1, 2, 2.5, 5, 10]
-  const niceStep = (candidates.find((m) => m * magnitude >= rawStep) ?? 10) * magnitude
-  const top = Math.max(niceStep, Math.ceil(maxValue / niceStep) * niceStep)
-  return { top, step: top / Math.max(1, Math.ceil(top / niceStep)) }
-}
-
-function PowerChart({
-  points,
-  loading,
-}: {
-  points: W.WpPowerPoint[]
-  loading: boolean
-}) {
-  const { colors, mode } = useTheme()
-  const [width, setWidth] = useState(0)
-  const height = 166
-  const padLeft = 36
-  const padRight = 12
-  const padTop = 14
-  const padBottom = 24
-
-  const data = useMemo(
-    () =>
-      points.map((point) => ({
-        label: shortClock(point.time),
-        value: toNumber(point.power2),
-      })),
-    [points],
-  )
-  const finiteValues = useMemo(
-    () => data.map((item) => item.value).filter((value): value is number => value !== null),
-    [data],
-  )
-
-  const chart = useMemo(() => {
-    if (width <= 0 || data.length === 0 || finiteValues.length === 0) return null
-    const maxValue = Math.max(...finiteValues)
-    const { top, step } = nicePowerMax(maxValue)
-    const plotW = Math.max(10, width - padLeft - padRight)
-    const plotH = Math.max(10, height - padTop - padBottom)
-    const bottom = padTop + plotH
-    const xAt = (index: number) =>
-      data.length <= 1 ? padLeft + plotW / 2 : padLeft + (index / (data.length - 1)) * plotW
-    const yAt = (value: number) => bottom - (Math.max(0, value) / top) * plotH
-    const ticks: number[] = []
-    for (let v = 0; v <= top + 0.0001; v += step) ticks.push(Number(v.toFixed(4)))
-
-    type PlotPoint = { x: number; y: number; value: number }
-    const segments: PlotPoint[][] = []
-    let current: PlotPoint[] = []
-    data.forEach((item, index) => {
-      if (item.value === null) {
-        if (current.length) {
-          segments.push(current)
-          current = []
-        }
-        return
-      }
-      current.push({ x: xAt(index), y: yAt(item.value), value: item.value })
-    })
-    if (current.length) segments.push(current)
-
-    const linePath = (pts: PlotPoint[]) => {
-      if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`
-      if (pts.length === 2) return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`
-      let d = `M ${pts[0].x} ${pts[0].y}`
-      for (let i = 0; i < pts.length - 1; i += 1) {
-        const p0 = pts[i - 1] ?? pts[i]
-        const p1 = pts[i]
-        const p2 = pts[i + 1]
-        const p3 = pts[i + 2] ?? p2
-        const cp1x = p1.x + (p2.x - p0.x) / 6
-        const cp1y = Math.max(padTop, Math.min(bottom, p1.y + (p2.y - p0.y) / 6))
-        const cp2x = p2.x - (p3.x - p1.x) / 6
-        const cp2y = Math.max(padTop, Math.min(bottom, p2.y - (p3.y - p1.y) / 6))
-        d += ` C ${cp1x} ${cp1y}, ${cp2x} ${cp2y}, ${p2.x} ${p2.y}`
-      }
-      return d
-    }
-
-    const lastIndex = (() => {
-      for (let i = data.length - 1; i >= 0; i -= 1) {
-        if (data[i].value !== null) return i
-      }
-      return -1
-    })()
-    const lastPoint =
-      lastIndex >= 0 && data[lastIndex].value !== null
-        ? { x: xAt(lastIndex), y: yAt(data[lastIndex].value as number), value: data[lastIndex].value as number }
-        : null
-    const average = finiteValues.reduce((sum, value) => sum + value, 0) / finiteValues.length
-    const xLabels = Array.from(
-      new Set(
-        data.length <= 2
-          ? data.map((_, index) => index)
-          : [0, Math.floor((data.length - 1) / 2), data.length - 1],
-      ),
-    )
-    return {
-      top,
-      step,
-      ticks,
-      bottom,
-      segments,
-      linePath,
-      lastPoint,
-      average,
-      max: maxValue,
-      plotLeft: padLeft,
-      plotRight: padLeft + plotW,
-      xAt,
-      xLabels,
-    }
-  }, [data, finiteValues, width])
-
-  const gridColor = mode === 'dark' ? 'rgba(148,163,184,0.16)' : 'rgba(100,116,139,0.14)'
-  const axisColor = colors.subtle
-  return (
-    <View>
-      {chart ? (
-        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4, marginBottom: 2 }}>
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.subtle, fontSize: 8.5 }}>最大功率</Text>
-            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', marginTop: 1 }}>
-              {formatMetric(chart.max, 1)} W
-            </Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.subtle, fontSize: 8.5 }}>平均功率</Text>
-            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800', marginTop: 1 }}>
-              {formatMetric(chart.average, 1)} W
-            </Text>
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.subtle, fontSize: 8.5 }}>当前功率</Text>
-            <Text style={{ color: colors.green, fontSize: 12, fontWeight: '800', marginTop: 1 }}>
-              {formatMetric(chart.lastPoint?.value ?? null, 1)} W
-            </Text>
-          </View>
-        </View>
-      ) : null}
-      <View
-        style={{ height, marginTop: 2, width: '100%' }}
-        onLayout={(event) => setWidth(Math.floor(event.nativeEvent.layout.width))}
-      >
-        {loading ? (
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-            <ActivityIndicator size="small" color={colors.green} />
-            <Text style={{ color: colors.subtle, fontSize: 10 }}>正在读取功率曲线…</Text>
-          </View>
-        ) : !chart ? (
-          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-            <Gauge size={22} color={colors.subtle} />
-            <Text style={{ color: colors.subtle, fontSize: 10 }}>
-              {points.length ? '暂无有效功率采样点' : '暂无功率采样数据，设备上报后会自动显示'}
-            </Text>
-          </View>
-        ) : (
-          <Svg width={width} height={height}>
-            <Defs>
-              <SvgLinearGradient id="hgtPowerArea" x1="0" y1="0" x2="0" y2="1">
-                <Stop offset="0" stopColor={colors.green} stopOpacity={0.32} />
-                <Stop offset="0.65" stopColor={colors.green} stopOpacity={0.1} />
-                <Stop offset="1" stopColor={colors.green} stopOpacity={0.01} />
-              </SvgLinearGradient>
-            </Defs>
-            {chart.xLabels.map((index) => {
-              const x = chart.xAt(index)
-              return (
-                <Line
-                  key={`vg-${index}`}
-                  x1={x}
-                  y1={padTop}
-                  x2={x}
-                  y2={chart.bottom}
-                  stroke={gridColor}
-                  strokeWidth={1}
-                  strokeDasharray={index === 0 || index === data.length - 1 ? undefined : '3 4'}
-                />
-              )
-            })}
-            {chart.ticks.map((tick) => {
-              const y = chart.bottom - (tick / chart.top) * (chart.bottom - padTop)
-              return (
-                <G key={`hg-${tick}`}>
-                  <Line
-                    x1={padLeft}
-                    y1={y}
-                    x2={chart.plotRight}
-                    y2={y}
-                    stroke={tick === 0 ? (mode === 'dark' ? 'rgba(148,163,184,0.3)' : 'rgba(100,116,139,0.28)') : gridColor}
-                    strokeWidth={1}
-                  />
-                  <SvgText
-                    x={padLeft - 6}
-                    y={y + 3}
-                    fontSize={8}
-                    fill={axisColor}
-                    textAnchor="end"
-                  >
-                    {formatMetric(tick, 0)}
-                  </SvgText>
-                </G>
-              )
-            })}
-            {chart.segments.map((segment, index) => {
-              if (segment.length < 2) return null
-              const line = chart.linePath(segment)
-              const area = `${line} L ${segment[segment.length - 1].x} ${chart.bottom} L ${segment[0].x} ${chart.bottom} Z`
-              return (
-                <G key={`seg-${index}`}>
-                  <Path d={area} fill="url(#hgtPowerArea)" />
-                  <Path
-                    d={line}
-                    fill="none"
-                    stroke={colors.green}
-                    strokeWidth={2.4}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </G>
-              )
-            })}
-            {chart.segments.map((segment, index) =>
-              segment.length === 1 ? (
-                <SvgCircle
-                  key={`dot-${index}`}
-                  cx={segment[0].x}
-                  cy={segment[0].y}
-                  r={3.2}
-                  fill={colors.green}
-                />
-              ) : null,
-            )}
-            {chart.lastPoint ? (
-              <G>
-                <SvgCircle
-                  cx={chart.lastPoint.x}
-                  cy={chart.lastPoint.y}
-                  r={7}
-                  fill={colors.green}
-                  fillOpacity={0.16}
-                />
-                <SvgCircle
-                  cx={chart.lastPoint.x}
-                  cy={chart.lastPoint.y}
-                  r={3.6}
-                  fill={colors.green}
-                  stroke={mode === 'dark' ? '#0b1220' : '#ffffff'}
-                  strokeWidth={1.6}
-                />
-              </G>
-            ) : null}
-            {chart.xLabels.map((index) => {
-              const x = Math.max(16, Math.min(width - 16, chart.xAt(index)))
-              return (
-                <SvgText
-                  key={`xl-${index}`}
-                  x={x}
-                  y={height - 6}
-                  fontSize={8}
-                  fill={axisColor}
-                  textAnchor="middle"
-                >
-                  {data[index]?.label || ''}
-                </SvgText>
-              )
-            })}
-          </Svg>
-        )}
       </View>
     </View>
   )
@@ -2969,824 +2621,6 @@ function ChargeDeviceSheet({
       )}
     </Sheet>
   )
-}
-
-function createStyles(colors: ThemeColors) {
-  return StyleSheet.create({
-    root: { flex: 1, backgroundColor: colors.background },
-    heroEmbedded: { marginTop: 10, marginHorizontal: 0, paddingTop: 12, borderRadius: 20 },
-    heroEmbeddedLabel: { color: '#fff', fontSize: 14, fontWeight: '800' },
-    hero: {
-      marginHorizontal: 12,
-      paddingHorizontal: 16,
-      paddingBottom: 18,
-      borderRadius: 26,
-      boxShadow: '0px 10px 18px rgba(0,0,0,0.24)',
-    },
-    heroTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    heroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
-    heroTitle: { color: '#fff', fontSize: 22, fontWeight: '800', letterSpacing: 0.3 },
-    heroScopePill: {
-      paddingHorizontal: 7,
-      height: 21,
-      borderRadius: 999,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: 'rgba(255,255,255,0.18)',
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: 'rgba(255,255,255,0.34)',
-    },
-    heroScopeText: { color: '#fff', fontSize: 9, fontWeight: '700' },
-    heroSub: { marginTop: 4, color: 'rgba(255,255,255,0.82)', fontSize: 10 },
-    heroButton: {
-      width: 36,
-      height: 36,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: 'rgba(255,255,255,0.18)',
-    },
-    heroSwitchBtn: {
-      height: 36,
-      paddingHorizontal: 10,
-      borderRadius: 13,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-      backgroundColor: 'rgba(255,255,255,0.18)',
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: 'rgba(255,255,255,0.34)',
-    },
-    heroSwitchText: { color: '#fff', fontSize: 10.5, fontWeight: '800' },
-    balanceClip: { overflow: 'hidden' },
-    balanceMeasure: { position: 'absolute', left: 0, right: 0, top: 0 },
-    balanceBox: {
-      marginTop: 15,
-      padding: 13,
-      borderRadius: 18,
-      backgroundColor: 'rgba(255,255,255,0.14)',
-    },
-    balanceHeadRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    balanceBoxLabel: { color: 'rgba(255,255,255,0.78)', fontSize: 9.5 },
-    rechargePill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      height: 26,
-      paddingHorizontal: 10,
-      borderRadius: 999,
-      backgroundColor: 'rgba(255,255,255,0.22)',
-    },
-    rechargePillText: { color: '#fff', fontSize: 9.5, fontWeight: '800' },
-    balanceBoxValue: { marginTop: 2, color: '#fff', fontSize: 28, fontWeight: '800' },
-    spendRow: {
-      flexDirection: 'row',
-      alignItems: 'flex-end',
-      justifyContent: 'space-between',
-      marginTop: 12,
-      paddingTop: 11,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: 'rgba(255,255,255,0.24)',
-    },
-    spendLabel: { color: 'rgba(255,255,255,0.72)', fontSize: 9.5 },
-    spendValue: { marginTop: 2, color: '#fff', fontSize: 19, fontWeight: '800' },
-    spendHint: { color: 'rgba(255,255,255,0.66)', fontSize: 8.5, marginBottom: 3 },
-    heroStats: { flexDirection: 'row', alignItems: 'center', marginTop: 10 },
-    heroStat: { flex: 1, alignItems: 'center' },
-    heroStatLabel: { color: 'rgba(255,255,255,0.72)', fontSize: 8.5 },
-    heroStatValue: { marginTop: 2, color: '#fff', fontSize: 13, fontWeight: '800' },
-    heroDivider: { width: StyleSheet.hairlineWidth, height: 20, backgroundColor: 'rgba(255,255,255,0.3)' },
-    body: { marginTop: 10, paddingHorizontal: 14 },
-    embeddedHeroWrap: { marginTop: 10, marginHorizontal: 14 },
-    embeddedOverview: { borderRadius: 20 },
-    embeddedOverviewContent: { paddingHorizontal: 13, paddingVertical: 11 },
-    embeddedTopRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    embeddedTitleGroup: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
-    embeddedOverviewIcon: {
-      width: 34,
-      height: 34,
-      borderRadius: 12,
-      borderWidth: StyleSheet.hairlineWidth,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    embeddedTitle: { fontFamily: 'serif', fontSize: 16, lineHeight: 20, fontWeight: '700' },
-    embeddedSub: { marginTop: 1, fontFamily: 'sans-serif', fontSize: 10.5 },
-    embeddedSwitch: {
-      height: 32,
-      paddingHorizontal: 9,
-      borderRadius: 12,
-      borderWidth: StyleSheet.hairlineWidth,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      flexShrink: 0,
-    },
-    embeddedSwitchText: { fontFamily: 'sans-serif-medium', fontSize: 10.5, fontWeight: '700' },
-    embeddedIconBtn: {
-      width: 32,
-      height: 32,
-      borderRadius: 12,
-      borderWidth: StyleSheet.hairlineWidth,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    embeddedWalletRow: {
-      marginTop: 10,
-      paddingTop: 9,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      flexDirection: 'row',
-      alignItems: 'flex-end',
-      justifyContent: 'space-between',
-      gap: 12,
-    },
-    embeddedStatLabel: { fontFamily: 'sans-serif-medium', fontSize: 9.5, fontWeight: '600' },
-    embeddedBalance: { marginTop: 2, fontFamily: 'sans-serif-medium', fontSize: 22, lineHeight: 26, fontWeight: '700', fontVariant: ['tabular-nums'] },
-    embeddedSpend: { marginTop: 2, fontFamily: 'sans-serif-medium', fontSize: 14, lineHeight: 19, fontWeight: '700', fontVariant: ['tabular-nums'] },
-    loginCard: { marginTop: 12, borderRadius: 22 },
-    loginCardContent: { padding: 18, alignItems: 'center' },
-    loginIcon: {
-      width: 46,
-      height: 46,
-      borderRadius: 16,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.greenSoft,
-    },
-    loginTitle: { marginTop: 10, color: colors.text, fontFamily: 'serif', fontSize: 17, fontWeight: '700' },
-    loginText: {
-      marginTop: 6,
-      color: colors.muted,
-      fontFamily: 'sans-serif',
-      fontSize: 11.5,
-      lineHeight: 17,
-      textAlign: 'center',
-    },
-    loginBtn: {
-      marginTop: 14,
-      height: 44,
-      paddingHorizontal: 22,
-      borderRadius: 14,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-      backgroundColor: colors.indigo,
-      boxShadow: '0px 6px 14px rgba(0,0,0,0.16)',
-    },
-    loginBtnText: { color: colors.onAccent, fontSize: 12.5, fontWeight: '800' },
-    guideLink: {
-      marginTop: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      paddingVertical: 6,
-      paddingHorizontal: 10,
-      borderRadius: 10,
-      backgroundColor: colors.indigoSoft,
-    },
-    guideLinkText: { color: colors.indigo, fontSize: 10.5, fontWeight: '700' },
-    actionRow: { marginTop: 12 },
-    scanBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 11,
-      padding: 14,
-      borderRadius: 19,
-      backgroundColor: colors.indigo,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.glassHighlight,
-      boxShadow: '0px 10px 22px rgba(0,0,0,0.18)',
-    },
-    scanBtnIcon: {
-      width: 42,
-      height: 42,
-      borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.onAccent + '26',
-    },
-    scanBtnTitle: { color: colors.onAccent, fontSize: 15, fontWeight: '800' },
-    scanBtnSub: { marginTop: 2, color: colors.onAccent, opacity: 0.78, fontSize: 9.5 },
-    warnBox: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 7,
-      marginTop: 10,
-      padding: 10,
-      borderRadius: 12,
-      backgroundColor: colors.amber + '22',
-    },
-    warnText: { flex: 1, color: colors.amber, fontSize: 10, lineHeight: 15 },
-    activeCard: {
-      marginBottom: 10,
-      padding: 14,
-      borderRadius: 19,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.green + '33',
-    },
-    activeMetricsRow: {
-      flexDirection: 'row',
-      gap: 8,
-      marginTop: 12,
-    },
-    activeMetric: {
-      flex: 1,
-      minWidth: 0,
-      padding: 10,
-      borderRadius: 14,
-      backgroundColor: colors.surfaceAlt,
-    },
-    activeMetricPrimary: {
-      backgroundColor: colors.greenSoft,
-    },
-    activeMetricLabelRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-    },
-    activeMetricLabel: {
-      color: colors.muted,
-      fontSize: 9,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-    },
-    activeMetricValue: {
-      marginTop: 6,
-      color: colors.text,
-      fontSize: 17,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '800',
-      fontVariant: ['tabular-nums'],
-    },
-    activeMetricUnit: {
-      marginTop: 1,
-      color: colors.subtle,
-      fontSize: 8.5,
-      fontFamily: 'sans-serif-medium',
-    },
-    activeSummaryGrid: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 8,
-      marginTop: 10,
-    },
-    activeSummaryItem: {
-      width: '48%',
-      flexGrow: 1,
-      paddingVertical: 7,
-      paddingHorizontal: 9,
-      borderRadius: 11,
-      backgroundColor: colors.surfaceAlt,
-    },
-    activeSummaryLabel: {
-      color: colors.subtle,
-      fontSize: 8.5,
-      fontFamily: 'sans-serif-medium',
-    },
-    activeSummaryValue: {
-      marginTop: 2,
-      color: colors.text,
-      fontSize: 11,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-    },
-    chartCard: {
-      marginTop: 12,
-      padding: 11,
-      borderRadius: 15,
-      backgroundColor: colors.surfaceAlt,
-    },
-    chartHead: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    chartTitleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-    },
-    chartTitle: {
-      color: colors.text,
-      fontSize: 11.5,
-      fontFamily: 'serif',
-      fontWeight: '800',
-    },
-    chartLive: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-    },
-    chartLiveDot: {
-      width: 6,
-      height: 6,
-      borderRadius: 3,
-      backgroundColor: colors.green,
-    },
-    chartLiveText: {
-      color: colors.subtle,
-      fontSize: 8.5,
-      fontFamily: 'sans-serif',
-    },
-    chartStateText: {
-      marginTop: 16,
-      marginBottom: 12,
-      color: colors.subtle,
-      fontSize: 10,
-      fontFamily: 'sans-serif',
-      textAlign: 'center',
-    },
-    chartNote: {
-      marginTop: 6,
-      color: colors.subtle,
-      fontSize: 8.5,
-      fontFamily: 'sans-serif-medium',
-      lineHeight: 13,
-    },
-    activeHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    activeIcon: {
-      width: 40,
-      height: 40,
-      borderRadius: 13,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.greenSoft,
-    },
-    activeTitle: { color: colors.text, fontSize: 13, fontWeight: '800' },
-    activeSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    activeRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginTop: 11,
-      paddingTop: 10,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.line,
-    },
-    activeMeta: { flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 },
-    activeMetaText: { color: colors.subtle, fontSize: 9 },
-    stopBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-      height: 34,
-      paddingHorizontal: 13,
-      borderRadius: 11,
-      backgroundColor: colors.redSoft,
-    },
-    stopBtnText: { color: colors.red, fontSize: 10.5, fontWeight: '800' },
-    emptyCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 7,
-      padding: 16,
-      borderRadius: 17,
-      backgroundColor: colors.surface,
-    },
-    emptyText: { color: colors.subtle, fontSize: 10.5 },
-    listCard: {
-      borderRadius: 18,
-      paddingHorizontal: 13,
-      backgroundColor: colors.surface,
-    },
-    stationCard: {
-      marginBottom: 9,
-      padding: 13,
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-    },
-    stationHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    stationIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.greenSoft,
-    },
-    stationTitle: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    stationSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    stationFooter: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginTop: 10,
-      paddingTop: 9,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.line,
-    },
-    stationMeta: { color: colors.muted, fontSize: 10 },
-    stationGo: { flexDirection: 'row', alignItems: 'center', gap: 1 },
-    stationGoText: { color: colors.green, fontSize: 10.5, fontWeight: '800' },
-    listSwitch: {
-      flexDirection: 'row',
-      gap: 8,
-      marginBottom: 8,
-    },
-    listSwitchItem: {
-      paddingHorizontal: 13,
-      height: 30,
-      borderRadius: 999,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surface,
-    },
-    listSwitchItemActive: { backgroundColor: colors.green },
-    listSwitchText: { color: colors.muted, fontSize: 10, fontWeight: '700' },
-    listSwitchTextActive: { color: '#fff' },
-    recordRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      paddingVertical: 11,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.line,
-    },
-    recordIcon: {
-      width: 34,
-      height: 34,
-      borderRadius: 11,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.greenSoft,
-    },
-    recordTitle: { color: colors.text, fontSize: 11.5, fontWeight: '700' },
-    recordSub: { marginTop: 2, color: colors.subtle, fontSize: 9 },
-    recordAmount: { color: colors.text, fontSize: 12, fontWeight: '800' },
-    recordBalance: { marginTop: 2, color: colors.subtle, fontSize: 8.5 },
-    moreBtn: {
-      alignSelf: 'center',
-      marginTop: 9,
-      paddingHorizontal: 16,
-      height: 34,
-      borderRadius: 999,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surface,
-    },
-    moreBtnText: { color: colors.green, fontSize: 10.5, fontWeight: '800' },
-    completedCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 11,
-      marginTop: 10,
-      padding: 13,
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.green + '33',
-    },
-    completedIcon: {
-      width: 40,
-      height: 40,
-      borderRadius: 13,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.greenSoft,
-    },
-    completedTitle: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    completedSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    completedAmount: { marginTop: 3, color: colors.green, fontSize: 14, fontWeight: '800' },
-    completedClose: {
-      width: 28,
-      height: 28,
-      borderRadius: 9,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surfaceAlt,
-    },
-    detailHero: {
-      alignItems: 'center',
-      paddingVertical: 14,
-      borderRadius: 16,
-      backgroundColor: colors.greenSoft,
-    },
-    detailHeroLabel: { color: colors.muted, fontSize: 10, fontWeight: '600' },
-    detailHeroValue: { marginTop: 3, color: colors.green, fontSize: 26, fontWeight: '800' },
-    detailHeroSub: { marginTop: 3, color: colors.muted, fontSize: 10 },
-    detailLoading: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingVertical: 12,
-    },
-    detailLoadingText: { color: colors.subtle, fontSize: 10.5 },
-    detailBox: {
-      marginTop: 10,
-      paddingHorizontal: 13,
-      borderRadius: 16,
-      backgroundColor: colors.surfaceAlt,
-    },
-    detailRow: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      justifyContent: 'space-between',
-      gap: 14,
-      paddingVertical: 9,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.line,
-    },
-    detailLabel: { color: colors.muted, fontSize: 10.5 },
-    detailValue: {
-      flex: 1,
-      textAlign: 'right',
-      color: colors.text,
-      fontSize: 10.5,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-    },
-    boundRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 9,
-      paddingVertical: 11,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.line,
-    },
-    boundChargeBtn: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 3,
-      height: 30,
-      paddingHorizontal: 10,
-      borderRadius: 10,
-      backgroundColor: colors.indigo,
-    },
-    boundChargeText: { color: colors.onAccent, fontSize: 10, fontWeight: '800' },
-    boundUnbindBtn: {
-      width: 30,
-      height: 30,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.redSoft,
-    },
-    logoutLink: { marginTop: 14, alignItems: 'center', paddingVertical: 8 },
-    logoutLinkText: { color: colors.muted, fontSize: 10.5, fontWeight: '600' },
-    loadingBlock: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingVertical: 18,
-    },
-    loadingText: { color: colors.muted, fontSize: 10.5 },
-    noteCard: {
-      marginTop: 14,
-      padding: 13,
-      borderRadius: 17,
-      backgroundColor: colors.surface,
-    },
-    noteTitle: { color: colors.text, fontSize: 11, fontWeight: '800' },
-    noteText: { marginTop: 5, color: colors.subtle, fontSize: 9, lineHeight: 15 },
-    sheetLabel: {
-      marginBottom: 6,
-      color: colors.muted,
-      fontSize: 10,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-    },
-    tokenLabelRow: {
-      marginBottom: 6,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    pasteChip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      height: 28,
-      paddingHorizontal: 9,
-      borderRadius: 9,
-      backgroundColor: colors.greenSoft,
-    },
-    pasteChipText: { color: colors.green, fontSize: 9.5, fontWeight: '700' },
-    tokenTools: {
-      flexDirection: 'row',
-      gap: 8,
-      marginTop: 10,
-    },
-    toolButton: {
-      flex: 1,
-      height: 38,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 5,
-      borderRadius: 12,
-      backgroundColor: colors.greenSoft,
-    },
-    toolButtonText: { color: colors.green, fontSize: 10.5, fontWeight: '700' },
-    tokenInput: {
-      minHeight: 92,
-      padding: 11,
-      borderRadius: 13,
-      color: colors.text,
-      fontSize: 10.5,
-      fontFamily: 'sans-serif',
-      textAlignVertical: 'top',
-      backgroundColor: colors.surfaceAlt,
-    },
-    sheetError: { marginTop: 7, color: colors.red, fontSize: 9.5, lineHeight: 14 },
-    tokenHelp: { marginTop: 10, marginBottom: 4, color: colors.subtle, fontSize: 8.5, lineHeight: 14 },
-    sheetLoading: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingVertical: 32,
-    },
-    deviceInfoBox: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      padding: 11,
-      borderRadius: 15,
-      backgroundColor: colors.surfaceAlt,
-    },
-    deviceInfoIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.greenSoft,
-    },
-    deviceInfoTitle: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    deviceInfoSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    sheetSectionHead: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      marginTop: 14,
-      marginBottom: 8,
-    },
-    sheetSectionTitle: { color: colors.text, fontSize: 12, fontWeight: '800' },
-    sheetBalanceText: { color: colors.muted, fontSize: 9.5, fontWeight: '600' },
-    refreshChip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      paddingHorizontal: 9,
-      height: 28,
-      borderRadius: 9,
-      backgroundColor: colors.greenSoft,
-    },
-    refreshChipText: { color: colors.green, fontSize: 9.5, fontWeight: '700' },
-    portGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    portChip: {
-      width: '18%',
-      minWidth: 58,
-      flexGrow: 1,
-      paddingVertical: 9,
-      borderRadius: 12,
-      alignItems: 'center',
-      backgroundColor: colors.surfaceAlt,
-      borderWidth: 1,
-      borderColor: 'transparent',
-    },
-    portChipActive: {
-      backgroundColor: colors.indigo,
-      borderColor: colors.indigo,
-    },
-    portName: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    portState: { marginTop: 2, color: colors.muted, fontSize: 8.5, fontWeight: '600' },
-    sheetHintText: { marginTop: 4, color: colors.subtle, fontSize: 9, lineHeight: 14 },
-    pkgRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      padding: 11,
-      marginBottom: 8,
-      borderRadius: 14,
-      backgroundColor: colors.surfaceAlt,
-      borderWidth: 1,
-      borderColor: 'transparent',
-    },
-    pkgRowActive: { borderColor: colors.green, backgroundColor: colors.greenSoft },
-    pkgRadio: {
-      width: 20,
-      height: 20,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      borderWidth: 1.5,
-      borderColor: colors.line,
-      backgroundColor: colors.surface,
-    },
-    pkgRadioActive: { backgroundColor: colors.indigo, borderColor: colors.indigo },
-    pkgName: { color: colors.text, fontSize: 12, fontWeight: '800' },
-    pkgSub: { marginTop: 2, color: colors.subtle, fontSize: 9 },
-    pkgPrice: { color: colors.green, fontSize: 14, fontWeight: '800' },
-    payMethodList: { gap: 8, marginBottom: 2 },
-    payMethodRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      padding: 11,
-      borderRadius: 14,
-      backgroundColor: colors.surfaceAlt,
-      borderWidth: 1,
-      borderColor: 'transparent',
-    },
-    payMethodRowActive: { borderColor: colors.indigo, backgroundColor: colors.indigoSoft },
-    payMethodIcon: {
-      width: 34,
-      height: 34,
-      borderRadius: 11,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    payMethodName: { color: colors.text, fontSize: 12, fontWeight: '800' },
-    payMethodSub: { marginTop: 2, color: colors.subtle, fontSize: 9 },
-    customAmountBox: {
-      marginTop: 2,
-      marginBottom: 8,
-      padding: 11,
-      borderRadius: 14,
-      backgroundColor: colors.surfaceAlt,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    customAmountLabel: {
-      color: colors.text,
-      fontSize: 10.5,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-      marginBottom: 7,
-    },
-    customAmountInputWrap: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      height: 46,
-      paddingHorizontal: 12,
-      borderRadius: 12,
-      backgroundColor: colors.surface,
-    },
-    customAmountPrefix: {
-      color: colors.text,
-      fontSize: 17,
-      fontFamily: 'sans-serif',
-      fontWeight: '800',
-      marginRight: 7,
-    },
-    customAmountSuffix: {
-      color: colors.muted,
-      fontSize: 12,
-      fontFamily: 'sans-serif',
-      fontWeight: '700',
-      marginLeft: 6,
-    },
-    customAmountInput: {
-      flex: 1,
-      height: '100%',
-      color: colors.text,
-      fontSize: 16,
-      fontFamily: 'sans-serif',
-      fontWeight: '700',
-    },
-    priceDescBox: {
-      padding: 10,
-      borderRadius: 12,
-      backgroundColor: colors.surfaceAlt,
-      marginBottom: 4,
-    },
-    priceDescText: { color: colors.muted, fontSize: 9, lineHeight: 14 },
-    startBtn: {
-      marginTop: 12,
-      height: 48,
-      borderRadius: 15,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 7,
-      backgroundColor: colors.indigo,
-      boxShadow: '0px 8px 18px rgba(0,0,0,0.18)',
-    },
-    startBtnText: { color: colors.onAccent, fontSize: 13.5, fontWeight: '800' },
-    startNote: {
-      marginTop: 9,
-      marginBottom: 4,
-      color: colors.subtle,
-      fontSize: 8.5,
-      fontFamily: 'sans-serif-medium',
-      lineHeight: 14,
-    },
-  })
-}
-
-function useStyles() {
-  const { colors } = useTheme()
-  return useMemo(() => createStyles(colors), [colors])
 }
 
 export default memo(ChargeScreen)

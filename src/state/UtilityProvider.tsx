@@ -834,7 +834,8 @@ export function UtilityProvider({ children }: { children: ReactNode }) {
       if (!session) return
       void L.fetchLife798DeviceStatus(session, active.deviceId)
         .then((status) => {
-          setLife798Statuses((prev) => ({ ...prev, [active.deviceId]: status.idle }))
+          setLife798Statuses(prev => prev[active.deviceId] === status.idle
+            ? prev : { ...prev, [active.deviceId]: status.idle })
           if (status.idle) idleStreak += 1
           else idleStreak = 0
           if (

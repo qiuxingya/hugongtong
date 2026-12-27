@@ -1,0 +1,13 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+ android:id="@+id/hgt_panel" android:layout_width="match_parent" android:layout_height="match_parent"
+ android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="16dp" android:background="@drawable/hgt_paper">
+ <TextView android:id="@+id/hgt_heading" android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:layout_marginVertical="2dp" android:text="湖工通 · 课程" android:textSize="13sp" android:textColor="#4556A8"
+  android:textStyle="bold" android:maxLines="1" android:ellipsize="end"/>
+ <TextView android:id="@+id/hgt_course" android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:layout_marginVertical="2dp" android:text="打开湖工通同步课表" android:textSize="20sp" android:textColor="#202638"
+  android:textStyle="bold" android:maxLines="1" android:ellipsize="end"/>
+ <TextView android:id="@+id/hgt_detail" android:layout_width="match_parent" android:layout_height="wrap_content"
+  android:layout_marginVertical="2dp" android:text="点击查看课表" android:textSize="14sp" android:textColor="#515969"
+  android:textStyle="normal" android:maxLines="1" android:ellipsize="end"/>
+</LinearLayout>

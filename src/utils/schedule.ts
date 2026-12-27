@@ -4,7 +4,7 @@ import type {
   PeriodTime,
   ScheduleSettings,
 } from '../types'
-import { addDays, weekNumberFor, weekdayIndex } from './date'
+import { addDays, isoDate, parseISODate, weekDates, weekNumberFor, weekdayIndex } from './date'
 import { isActive } from './course'
 
 export const DEFAULT_SCHEDULE: ScheduleSettings = {
@@ -139,45 +139,79 @@ function buildSlot(
   return { course, session, date, start, end }
 }
 
-/** 找到正在上的课和下一节课（最多向后找 21 天） */
-export function findLiveAndNext(
-  courses: Course[],
-  semesterStart: string,
-  times: PeriodTime[],
-  now: Date,
-  weekStart = 1,
-): { live: SessionSlot | null; next: SessionSlot | null } {
-  let live: SessionSlot | null = null
-  let next: SessionSlot | null = null
-  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-
-  for (let offset = 0; offset < 21; offset++) {
-    const date = addDays(base, offset)
-    const week = weekNumberFor(date, semesterStart, weekStart)
-    if (week < 1) continue
-
-    const day = weekdayIndex(date) + 1
-    const slots = courses
-      .flatMap((course) =>
-        course.sessions
-          .filter(
-            (s) => s.day === day && s.start <= times.length && isActive(s.weeks, week),
-          )
-          .map((session) => buildSlot(course, session, date, times)),
-      )
-      .sort((a, b) => a.start.getTime() - b.start.getTime())
-
-    for (const slot of slots) {
-      if (!live && slot.start <= now && slot.end > now) live = slot
-      if (!next && slot.start > now) next = slot
+/** 只在日期、课表或作息变动时准备今天的课和下一个有课日的首节课。 */
+export function prepareCourseDay(
+  courses: Course[], semesterStart: string, times: PeriodTime[], today: string, weekStart = 1,
+) {
+  const base = parseISODate(today)
+  const slots: SessionSlot[] = []
+  if (!courses.length || !times.length) return slots
+  const byDay = Array.from({ length: 8 }, () => [] as { course: Course; session: CourseSession }[])
+  for (const course of courses) {
+    for (const session of course.sessions) {
+      if (session.start <= times.length) byDay[session.day]?.push({ course, session })
     }
   }
+  for (let offset = 0; offset < 21; offset++) {
+    const date = addDays(base, offset)
+    const entries = byDay[weekdayIndex(date) + 1]
+    if (!entries.length) continue
+    const week = weekNumberFor(date, semesterStart, weekStart)
+    if (week < 1) continue
+    let first: SessionSlot | undefined
+    for (const { course, session } of entries) {
+      if (!isActive(session.weeks, week)) continue
+      const slot = buildSlot(course, session, date, times)
+      if (!offset) slots.push(slot)
+      else if (!first || slot.start < first.start) first = slot
+    }
+    if (first) {
+      slots.push(first)
+      break
+    }
+  }
+  return slots.sort((a, b) => a.start.getTime() - b.start.getTime())
+}
 
-  return { live, next }
+export function courseFocusAt(slots: SessionSlot[], now: Date) {
+  let live: SessionSlot | null = null
+  for (const slot of slots) {
+    if (slot.start > now) return { live, next: slot }
+    if (!live && slot.end > now) live = slot
+  }
+  return { live, next: null }
+}
+
+export function findLiveAndNext(
+  courses: Course[], semesterStart: string, times: PeriodTime[], now: Date, weekStart = 1,
+) {
+  return courseFocusAt(prepareCourseDay(courses, semesterStart, times, isoDate(now), weekStart), now)
+}
+
+export function weekCounts(courses: Course[], week: number, periods: number) {
+  const counts = Array<number>(8).fill(0)
+  if (week < 1) return counts
+  for (const course of courses) {
+    for (const s of course.sessions) {
+      if (s.day >= 1 && s.day <= 7 && s.start <= periods && isActive(s.weeks, week)) counts[s.day]++
+    }
+  }
+  return counts
+}
+
+export function classCountOn(courses: Course[], day: number, week: number, periods: number) {
+  return weekCounts(courses, week, periods)[day] ?? 0
+}
+
+export function slotClock(date: Date, now: Date) {
+  const stamp = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+  const days = (stamp(date) - stamp(now)) / 86400000
+  const prefix = ['','明天 ','后天 '][days] ?? (date.getMonth() + 1) + '月' + date.getDate() + '日 '
+  return prefix + String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
 }
 
 export function countdownLabel(target: Date, now: Date): string {
-  const diff = target.getTime() - now.getTime()
+  const diff = Math.ceil((target.getTime() - now.getTime()) / 1000) * 1000
   if (diff <= 0) return '即将开始'
 
   const totalMinutes = Math.floor(diff / 60000)
@@ -189,4 +223,32 @@ export function countdownLabel(target: Date, now: Date): string {
 
   const seconds = Math.floor((diff % 60000) / 1000)
   return `${minutes} 分 ${String(seconds).padStart(2, '0')} 秒`
+}
+// 本机小组件和提醒共用课程起止时间。只传递展示所需的四个字段。
+export function agendaRows(courses: Course[], semesterStart: string, schedule: ScheduleSettings) {
+  const periods = buildPeriodTimes(schedule)
+  const rows: [number, number, string, string][] = []
+  const seen = new Set<string>()
+  const firstWeek = weekDates(1, semesterStart, schedule.weekStart)
+  for (const course of courses) {
+    for (const session of course.sessions) {
+      const first = firstWeek.find(d => weekdayIndex(d) + 1 === session.day)
+      if (!first || !periods[session.start - 1] || session.end < session.start) continue
+      // 限制异常导入数据，避免错误周次导致无限循环。
+      for (let week = Math.max(1, session.weeks.from); week <= Math.min(104, session.weeks.to); week++) {
+        if (!isActive(session.weeks, week)) continue
+        const date = addDays(first, (week - 1) * 7)
+        const { start, end } = buildSlot(course, session, date, periods)
+        if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) continue
+        const row: [number, number, string, string] = [
+          start.getTime(), end.getTime(), course.name, course.location || '地点待定',
+        ]
+        const key = JSON.stringify(row)
+        if (seen.has(key)) continue
+        seen.add(key)
+        rows.push(row)
+      }
+    }
+  }
+  return rows.sort((a, b) => a[0] - b[0])
 }

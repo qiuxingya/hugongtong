@@ -27,6 +27,7 @@ interface ChargeContextValue {
   token: string | null
   userInfo: W.WpUserInfo | null
   balance: string
+  orderStatus: 'idle' | 'loading' | 'ready' | 'error'
   currentUse: W.WpUseOrder[]
   devices: W.WpDeviceItem[]
   bills: W.WpRecord[]
@@ -57,6 +58,8 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null)
   const [userInfo, setUserInfo] = useState<W.WpUserInfo | null>(null)
   const [balance, setBalance] = useState('0.00')
+  const [orderStatus, setOrderStatus] = useState<ChargeContextValue['orderStatus']>('idle')
+  const orderRevision = useRef(0)
   const [currentUse, setCurrentUse] = useState<W.WpUseOrder[]>([])
   const [devices, setDevices] = useState<W.WpDeviceItem[]>([])
   const [bills, setBills] = useState<W.WpRecord[]>([])
@@ -99,6 +102,8 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
     setToken(null)
     tokenRef.current = null
     setUserInfo(null)
+    orderRevision.current++
+    setOrderStatus('idle')
     setCurrentUse([])
     setDevices([])
     setBills([])
@@ -110,17 +115,27 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     const current = tokenRef.current
     if (!current) return
+    const revision = ++orderRevision.current
+    setOrderStatus('loading')
     setLoading(true)
     setError(null)
     try {
       const results = await Promise.allSettled([
         W.wpUserInfo(current),
         W.wpBalance(current),
-        W.wpCurrentUse(current, 1, 10),
+        // 订单先返回时直接显示，无需等待账单、余额等请求。
+        W.wpCurrentUse(current, 1, 10).then(use => {
+          if (revision === orderRevision.current && current === tokenRef.current) {
+            setOrderStatus('ready')
+            setCurrentUse(prev => !prev.length && !use.dataList.length ? prev : use.dataList)
+          }
+          return use
+        }),
         W.wpRecentlyDevice(current, 1, 50, 0),
         W.wpChargeRecords(current, 1, 40),
         W.wpTransactionRecords(current, 1, 50),
       ])
+      if (current !== tokenRef.current) return
       const unauthorized = results.find(
         (item): item is PromiseRejectedResult =>
           item.status === 'rejected' &&
@@ -138,7 +153,7 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
         normalizeBalance(info?.balance) ??
         (balanceR.status === 'fulfilled' ? normalizeBalance(balanceR.value.balance) : null)
       if (balanceText !== null) setBalance(balanceText)
-      if (useR.status === 'fulfilled') setCurrentUse(useR.value.dataList)
+      if (revision === orderRevision.current && useR.status === 'rejected') setOrderStatus('error')
       if (recentR.status === 'fulfilled') setDevices(recentR.value)
       // 钱包账单对应原网站充值记录；充电记录对应原网站消费记录。
       if (billR.status === 'fulfilled') setBills(billR.value)
@@ -150,6 +165,8 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
         }
       }
     } catch (err) {
+      if (current !== tokenRef.current) return
+      if (revision === orderRevision.current) setOrderStatus('error')
       if (err instanceof W.WashpayerError && err.status === 401) {
         await invalidateToken(err.message)
       } else {
@@ -168,10 +185,15 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
   const refreshCurrent = useCallback(async () => {
     const current = tokenRef.current
     if (!current) return
+    const revision = ++orderRevision.current
     try {
       const use = await W.wpCurrentUse(current, 1, 10)
-      setCurrentUse(use.dataList)
+      if (revision !== orderRevision.current) return
+      setOrderStatus('ready')
+      setCurrentUse(prev => !prev.length && !use.dataList.length ? prev : use.dataList)
     } catch (err) {
+      if (current !== tokenRef.current) return
+      if (revision === orderRevision.current) setOrderStatus('error')
       if (err instanceof W.WashpayerError && err.status === 401) {
         await invalidateToken(err.message)
       }
@@ -183,6 +205,11 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
     if (!next) throw new W.WashpayerError('请粘贴登录令牌')
     setError(null)
     const info = await W.wpUserInfo(next)
+    if (tokenRef.current !== next) {
+      orderRevision.current++
+      setOrderStatus('idle')
+      setCurrentUse([])
+    }
     setToken(next)
     tokenRef.current = next
     setUserInfo(info)
@@ -195,6 +222,8 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
     tokenRef.current = null
     setUserInfo(null)
     setBalance('0.00')
+    orderRevision.current++
+    setOrderStatus('idle')
     setCurrentUse([])
     setDevices([])
     setBills([])
@@ -261,6 +290,7 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
       token,
       userInfo,
       balance,
+      orderStatus,
       currentUse,
       devices,
       bills,
@@ -281,6 +311,7 @@ export function ChargeProvider({ children }: { children: ReactNode }) {
       token,
       userInfo,
       balance,
+      orderStatus,
       currentUse,
       devices,
       bills,

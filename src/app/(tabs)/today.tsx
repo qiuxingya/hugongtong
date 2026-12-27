@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { router, useFocusEffect } from 'expo-router'
+import { HomeEditor, useHomeLayout } from '../../features/home/HomeEditor'
+import { serviceSummary, chargeLabel } from '../../utils/serviceStatus'
+import { memo, useMemo, useState } from 'react'
+import { router } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import {
   CalendarDays,
@@ -45,81 +47,30 @@ import {
 } from '../../utils/date'
 import {
   buildPeriodTimes,
+  weekCounts,
+  slotClock,
   countdownLabel,
-  findLiveAndNext,
+  prepareCourseDay,
+  courseFocusAt,
   type SessionSlot,
 } from '../../utils/schedule'
 
-function formatClock(date: Date) {
-  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+import { useVisibleClock } from '../../hooks/useVisibleClock'
+
+function Countdown({ target }: { target: Date }) {
+  const now = useVisibleClock(1000)
+  return <>{countdownLabel(target, now)}</>
 }
 
-function hasClassOn(courses: ReturnType<typeof useApp>['courses'], day: number, week: number) {
-  return courses.some((course) =>
-    course.sessions.some(
-      (session) =>
-        session.day === day &&
-        week >= session.weeks.from &&
-        week <= session.weeks.to &&
-        (session.weeks.parity === undefined ||
-          session.weeks.parity === 'all' ||
-          (session.weeks.parity === 'odd' ? week % 2 === 1 : week % 2 === 0)),
-    ),
-  )
+const goLife = (segment: 'water' | 'laundry' | 'charge') => {
+  router.push({ pathname: '/(tabs)/life', params: { segment } })
 }
 
-function todayClassCount(courses: ReturnType<typeof useApp>['courses'], day: number, week: number) {
-  return courses.reduce(
-    (total, course) =>
-      total +
-      course.sessions.filter(
-        (session) =>
-          session.day === day &&
-          week >= session.weeks.from &&
-          week <= session.weeks.to &&
-          (session.weeks.parity === undefined ||
-            session.weeks.parity === 'all' ||
-            (session.weeks.parity === 'odd' ? week % 2 === 1 : week % 2 === 0)),
-      ).length,
-    0,
-  )
-}
-
-function TodayScreenBody() {
-  const { colors, mode } = useTheme()
-  const insets = useSafeAreaInsets()
-  const { student, courses, schedule, semesterStart, weather } = useApp()
-  const { card, elec, hbeu, life798, life798Wallet } = useUtility()
-  const { token, currentUse, binds } = useCharge()
+const LifeStatus = memo(function LifeStatus({ ids }: { ids: string[] }) {
+  const { colors } = useTheme()
+  const { card, elec, hbeu, life798, life798Wallet, cardError, cardLoading, elecError, elecLoading, life798Loading, life798Error } = useUtility()
+  const { token, currentUse, binds, orderStatus } = useCharge()
   const { savedDevices, deviceStatuses } = useLaundry()
-  const [now, setNow] = useState(() => new Date())
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 60000)
-    return () => clearInterval(timer)
-  }, [])
-
-  useFocusEffect(
-    useCallback(() => {
-      setNow(new Date())
-      return undefined
-    }, []),
-  )
-
-  const periods = useMemo(() => buildPeriodTimes(schedule), [schedule])
-  const week = Math.max(1, weekNumberFor(now, semesterStart, schedule.weekStart))
-  const dates = useMemo(
-    () => weekDates(week, semesterStart, schedule.weekStart),
-    [schedule.weekStart, semesterStart, week],
-  )
-  const { live, next } = useMemo(
-    () => findLiveAndNext(courses, semesterStart, periods, now, schedule.weekStart),
-    [courses, now, periods, schedule.weekStart, semesterStart],
-  )
-  const slot: SessionSlot | null = live ?? next
-  const todayDay = ((now.getDay() + 6) % 7) + 1
-  const classCount = todayClassCount(courses, todayDay, week)
-
   // 798 控水扣的是一卡通：登录了一卡通就显示一卡通余额，否则退回 798 钱包
   const life798CardBalance = life798 && hbeu && card
   const hotWaterValue = life798
@@ -127,44 +78,47 @@ function TodayScreenBody() {
       ? `¥${card.balance.toFixed(2)}`
       : life798Wallet
         ? `¥${life798Wallet.balance.toFixed(2)}`
-        : '未登录'
+        : null
     : card
       ? `¥${card.balance.toFixed(2)}`
-      : '未查询'
+      : null
   const hotWaterSub = life798
     ? life798CardBalance
       ? '一卡通余额'
       : '慧生活钱包'
     : '一卡通余额'
-  const elecValue = elec ? `${elec.surplus.toFixed(1)} 度` : '未查询'
-  const elecSub = elec ? `已用 ${elec.usedAmp.toFixed(1)} 度` : '查看宿舍电费'
-  const chargingValue = token ? (currentUse.length ? '充电中' : '空闲') : '未登录'
+  const wallet = life798 && !life798CardBalance
+  const water = serviceSummary(hotWaterValue, hotWaterSub,
+    wallet ? life798Loading : cardLoading, wallet ? life798Error : cardError)
+  const electricity = serviceSummary(elec ? elec.surplus.toFixed(1) + ' 度' : null,
+    elec ? '已用 ' + elec.usedAmp.toFixed(1) + ' 度' : '查看宿舍电费', elecLoading, elecError)
+  const chargingValue = chargeLabel(Boolean(token), orderStatus, currentUse.length)
   const chargingSub = token ? `${Object.keys(binds).length} 个常用设备` : '绑定后查看余额'
   const onlineLaundry = savedDevices.filter(
-    (device) => deviceStatuses[device.id]?.tone === 'green',
+    (device) => deviceStatuses[device.id]?.tone === 'green' && !deviceStatuses[device.id].stale,
   ).length
-  const laundryValue = savedDevices.length ? `${onlineLaundry} 台在线` : '未绑定'
-  const laundrySub = savedDevices.length ? `共 ${savedDevices.length} 台设备` : 'U净 / 社慧通'
+  const incomplete = savedDevices.some(({ id }) => {
+    const status = deviceStatuses[id]
+    return !status || status.tone === 'grey' || status.stale
+  })
+  const laundryValue = !savedDevices.length ? '未绑定'
+    : incomplete && !onlineLaundry ? '状态未知' : onlineLaundry + ' 台可用'
+  const laundrySub = incomplete ? '部分状态未知' : savedDevices.length ? `共 ${savedDevices.length} 台设备` : 'U净 / 社慧通'
 
-  const goLife = (segment: 'water' | 'laundry' | 'charge') => {
-    router.push({ pathname: '/(tabs)/life', params: { segment } })
-  }
-  const openTimetable = () => router.push('/timetable')
-
-  const statusCells = [
+  const availableCells = [
     {
       key: 'water',
       label: '热水',
-      value: hotWaterValue,
-      sub: hotWaterSub,
+      value: water.value,
+      sub: water.sub,
       icon: Droplet,
       onPress: () => goLife('water'),
     },
     {
       key: 'elec',
       label: '电量',
-      value: elecValue,
-      sub: elecSub,
+      value: electricity.value,
+      sub: electricity.sub,
       icon: Zap,
       onPress: () => goLife('water'),
     },
@@ -186,10 +140,92 @@ function TodayScreenBody() {
     },
   ]
 
+  const statusCells = ids.flatMap(id => availableCells.filter(cell => cell.key === id))
+  return (
+    <>
+      {statusCells.length > 0 && <PaperSectionHeader
+        title="生活状态"
+        note="全部  →"
+        onPress={() => goLife('water')}
+      />}
+      {statusCells.length > 0 && <PaperLedger>
+        <View style={styles.statusGrid}>
+          {statusCells.map((item, index) => {
+            const Icon = item.icon
+            return (
+              <PressableScale
+                key={item.key}
+                scaleTo={0.975}
+                onPress={item.onPress}
+                style={[
+                  styles.statusCell,
+                  index % 2 === 0 && index === statusCells.length - 1 && { width: '100%' },
+                  index % 2 === 0 && index < statusCells.length - 1 && {
+                    borderRightWidth: StyleSheet.hairlineWidth,
+                    borderRightColor: colors.line,
+                  },
+                  index < 2 && statusCells.length > 2 && {
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomColor: colors.line,
+                  },
+                ]}
+              >
+                <View style={styles.statusLabelRow}>
+                  <Icon size={15} color={colors.indigo} />
+                  <Text style={[styles.statusLabel, { color: colors.muted }]}>{item.label}</Text>
+                </View>
+                <Text style={[styles.statusValue, { color: colors.text }]} numberOfLines={1}>
+                  {item.value}
+                </Text>
+                <Text style={[styles.statusSub, { color: colors.muted }]} numberOfLines={1}>
+                  {item.sub}
+                </Text>
+              </PressableScale>
+            )
+          })}
+        </View>
+      </PaperLedger>}
+
+    </>
+  )
+})
+
+function TodayScreenBody() {
+  const { colors, mode } = useTheme()
+  const insets = useSafeAreaInsets()
+  const { student, courses, schedule, semesterStart, weather } = useApp()
+  const now = useVisibleClock()
+  const periods = useMemo(() => buildPeriodTimes(schedule), [schedule])
+  const week = weekNumberFor(now, semesterStart, schedule.weekStart)
+  const dates = useMemo(
+    () => weekDates(week, semesterStart, schedule.weekStart),
+    [schedule.weekStart, semesterStart, week],
+  )
+  const todayIso = isoDate(now)
+  const daySlots = useMemo(
+    () => prepareCourseDay(courses, semesterStart, periods, todayIso, schedule.weekStart),
+    [courses, semesterStart, periods, todayIso, schedule.weekStart],
+  )
+  const counts = useMemo(() => weekCounts(courses, week, periods.length), [courses, week, periods.length])
+  const { live, next } = courseFocusAt(daySlots, now)
+  const slot: SessionSlot | null = live ?? next
+  const target = live?.end ?? next?.start
+  const todayDay = ((now.getDay() + 6) % 7) + 1
+  const classCount = counts[todayDay]
+
+  const openTimetable = () => router.push('/timetable')
+
+  const { layout, setLayout, ready } = useHomeLayout()
+  const [editing, setEditing] = useState(false)
+  const shortcuts = [
+    { key: 'laundry', label: '洗衣', icon: WashingMachine, onPress: () => goLife('laundry') },
+    { key: 'timetable', label: '课表', icon: CalendarDays, onPress: openTimetable },
+    { key: 'charge', label: '充电', icon: Zap, onPress: () => goLife('charge') },
+    { key: 'water', label: '热水', icon: Droplet, onPress: () => goLife('water') },
+    { key: 'library', label: '图书馆', icon: Library, onPress: () => router.push('/(tabs)/services') },
+  ]
   const quickActions = [
-    { label: '充电', icon: Zap, onPress: () => goLife('charge') },
-    { label: '热水', icon: Droplet, onPress: () => goLife('water') },
-    { label: '图书馆', icon: Library, onPress: () => router.push('/(tabs)/services') },
+    ...layout.quick.flatMap(id => shortcuts.filter(item => item.key === id)),
     { label: '全部服务', icon: LayoutGrid, onPress: () => router.push('/(tabs)/services') },
   ]
 
@@ -208,11 +244,11 @@ function TodayScreenBody() {
       >
         <View style={[styles.content, { paddingTop: insets.top + 4 }]}>
           <PaperPageHeader
-            micro={`${now.getMonth() + 1}.${now.getDate()} · 第 ${week} 周`}
+            micro={`${now.getMonth() + 1}.${now.getDate()} · ${week < 1 ? '未开学' : '第 ' + week + ' 周'}`}
             title={`${greeting}，${displayName}`}
             subtitle={
               classCount > 0
-                ? `今天 ${classCount} 节课${slot && !live ? `，下一节 ${formatClock(slot.start)}` : ''}`
+                ? `今天 ${classCount} 节课${slot && !live ? `，下一节 ${slotClock(slot.start, now)}` : ''}`
                 : '今天没有课程'
             }
             right={
@@ -260,7 +296,7 @@ function TodayScreenBody() {
                 </View>
                 {slot ? (
                   <Text style={[styles.ticketPeriod, { color: colors.muted }]}>
-                    {slot.session.end - slot.session.start + 1} 节 · {formatClock(slot.start)}
+                    {slot.session.end - slot.session.start + 1} 节 · {slotClock(slot.start, now)}
                   </Text>
                 ) : null}
               </View>
@@ -281,7 +317,9 @@ function TodayScreenBody() {
                     <Text style={[styles.ticketCount, { color: colors.muted }]}>
                       {live ? '距下课还有 ' : '还有 '}
                       <Text style={[styles.ticketCountStrong, { color: colors.text }]}>
-                        {countdownLabel(live ? live.end : slot.start, now)}
+                        {target && (target.getTime() - now.getTime() > 3600000
+                          ? countdownLabel(target, now)
+                          : <Countdown target={target} />)}
                       </Text>
                     </Text>
                     <View style={[styles.ticketLink, { borderColor: colors.line }]}>
@@ -293,7 +331,7 @@ function TodayScreenBody() {
               ) : (
                 <View style={styles.emptyClassRow}>
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={[styles.emptyClassTitle, { color: colors.text }]}>今日无课</Text>
+                    <Text style={[styles.emptyClassTitle, { color: colors.text }]}>{classCount ? '今日课程已结束' : '今日无课'}</Text>
                     <Text style={[styles.emptyClassSub, { color: colors.muted }]}>
                       点击查看本周完整安排
                     </Text>
@@ -314,8 +352,8 @@ function TodayScreenBody() {
 
           <View style={styles.weekStrip}>
             {dates.map((date) => {
-              const current = isoDate(date) === isoDate(now)
-              const hasClass = hasClassOn(courses, ((date.getDay() + 6) % 7) + 1, week)
+              const current = isoDate(date) === todayIso
+              const hasClass = counts[((date.getDay() + 6) % 7) + 1] > 0
               return (
                 <PressableScale
                   key={date.toISOString()}
@@ -360,49 +398,10 @@ function TodayScreenBody() {
             })}
           </View>
 
-          <PaperSectionHeader
-            title="生活状态"
-            note="全部  →"
-            onPress={() => goLife('water')}
-          />
-          <PaperLedger>
-            <View style={styles.statusGrid}>
-              {statusCells.map((item, index) => {
-                const Icon = item.icon
-                return (
-                  <PressableScale
-                    key={item.key}
-                    scaleTo={0.975}
-                    onPress={item.onPress}
-                    style={[
-                      styles.statusCell,
-                      index % 2 === 0 && {
-                        borderRightWidth: StyleSheet.hairlineWidth,
-                        borderRightColor: colors.line,
-                      },
-                      index < 2 && {
-                        borderBottomWidth: StyleSheet.hairlineWidth,
-                        borderBottomColor: colors.line,
-                      },
-                    ]}
-                  >
-                    <View style={styles.statusLabelRow}>
-                      <Icon size={15} color={colors.indigo} />
-                      <Text style={[styles.statusLabel, { color: colors.muted }]}>{item.label}</Text>
-                    </View>
-                    <Text style={[styles.statusValue, { color: colors.text }]} numberOfLines={1}>
-                      {item.value}
-                    </Text>
-                    <Text style={[styles.statusSub, { color: colors.muted }]} numberOfLines={1}>
-                      {item.sub}
-                    </Text>
-                  </PressableScale>
-                )
-              })}
-            </View>
-          </PaperLedger>
+          {layout.status.length > 0 && <LifeStatus ids={layout.status} />}
 
-          <PaperSectionHeader title="快捷操作" note="常用服务" />
+          <PaperSectionHeader title="快捷操作" note="编辑首页" style={{ minHeight: 44 }}
+            onPress={ready ? () => setEditing(true) : undefined} />
           <View style={styles.quickRow}>
             {quickActions.map((item) => {
               const Icon = item.icon
@@ -428,6 +427,8 @@ function TodayScreenBody() {
           </View>
         </View>
       </ScrollView>
+      {editing && <HomeEditor layout={layout} onClose={() => setEditing(false)}
+        onSave={next => { setLayout(next); setEditing(false) }} />}
     </View>
   )
 }

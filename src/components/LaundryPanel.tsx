@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { router, useFocusEffect } from 'expo-router'
+import { useVisibleClock, useVisibleEffect } from '../hooks/useVisibleClock'
+import { LoginCard, ErrorBox, DetailRow, ActionButton, NoteCard } from '../features/laundry/LaundryControls'
+import { useStyles } from '../features/laundry/styles'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { router } from 'expo-router'
 import { LinearGradient } from 'expo-linear-gradient'
 import {
   ActivityIndicator,
-  StyleSheet,
   Text,
   TextInput,
   View,
@@ -25,7 +27,7 @@ import {
 import * as Clipboard from 'expo-clipboard'
 import { appAlert } from './AppDialog'
 import { showToast } from './Toast'
-import { GlassSurface } from './PaperUI'
+
 import { PressableScale } from './PressableScale'
 import { Sheet } from './ui'
 import { useTheme } from '../state/ThemeProvider'
@@ -34,7 +36,6 @@ import {
   type LaundryProviderId,
   type SavedLaundryDevice,
 } from '../state/LaundryProvider'
-import type { ThemeColors } from '../theme'
 import { friendlyError } from '../utils/errors'
 import { setScanHandler } from '../utils/scanEvents'
 import { ujingIsActiveStatus, ujingStatusLabel } from '../services/ujing'
@@ -49,6 +50,18 @@ function formatRemain(seconds: number): string {
   const m = Math.floor(total / 60)
   const s = total % 60
   return `${m} 分 ${String(s).padStart(2, '0')} 秒`
+}
+
+type TimedOrder = Pick<NonNullable<ReturnType<typeof useLaundry>['ujingOrder']>, 'remainTimeSeconds' | 'fetchedAt' | 'statusText'>
+
+function LaundryCountdown({ order, detail = false }: { order: TimedOrder; detail?: boolean }) {
+  const now = useVisibleClock(1000, order.remainTimeSeconds > 0).getTime()
+  const elapsed = Math.max(0, Math.floor((now - order.fetchedAt) / 1000))
+  const seconds = Math.max(0, order.remainTimeSeconds - elapsed)
+  if (detail) {
+    return <DetailRow label="剩余时间" value={seconds > 0 ? formatRemain(seconds) : order.statusText || '洗衣中'} accent />
+  }
+  return <>剩余 {formatRemain(seconds)}</>
 }
 
 function money(value: number): string {
@@ -141,7 +154,7 @@ export function LaundryView({ refreshKey }: { refreshKey: number }) {
     void laundryRef.current.shRefreshBalance()
   }, [laundry.provider, laundry.shSession])
 
-  useFocusEffect(
+  useVisibleEffect(
     useCallback(() => {
       let timer: ReturnType<typeof setInterval> | null = null
       const startTimer = setTimeout(() => {
@@ -387,17 +400,7 @@ function LaundryDeviceHome({
   const error = isUjing ? L.ujingError : L.shError
   const order = isUjing ? L.ujingOrder : L.shOrder
   const devices = L.savedDevices.filter((item) => item.provider === provider)
-  const hasRunning = isUjing
-    ? Boolean(L.ujingOrder && ujingIsActiveStatus(L.ujingOrder.status))
-    : Boolean(L.shOrder && shehuitongOrderActive(L.shOrder.stateId))
-  const [now, setNow] = useState(() => Date.now())
   const [siteSheetOpen, setSiteSheetOpen] = useState(false)
-
-  useEffect(() => {
-    if (!hasRunning) return undefined
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [hasRunning])
 
   const toneColors = (tone: 'green' | 'amber' | 'indigo' | 'grey') => {
     if (tone === 'green') return { fg: colors.green, bg: colors.greenSoft }
@@ -410,18 +413,14 @@ function LaundryDeviceHome({
     const stored = L.deviceStatuses[device.id]
     let statusText = stored?.statusText ?? '状态未知'
     let tone = stored?.tone ?? 'grey'
-    let liveLine = ''
+    let liveLine: string | React.ReactElement = ''
     if (isUjing && L.ujingOrder && device.deviceNo && L.ujingOrder.deviceNo === device.deviceNo) {
       const current = L.ujingOrder
       if (ujingIsActiveStatus(current.status)) {
         statusText = ujingStatusLabel(current.status)
         tone = 'indigo'
         if (current.status === '40' && current.remainTimeSeconds > 0) {
-          const remain = Math.max(
-            0,
-            current.remainTimeSeconds - Math.max(0, Math.floor((now - current.fetchedAt) / 1000)),
-          )
-          liveLine = `剩余 ${formatRemain(remain)}`
+          liveLine = <LaundryCountdown order={current} />
         } else if (current.statusText) {
           liveLine = current.statusText
         }
@@ -892,24 +891,7 @@ function UjingOrderCard() {
   const L = useLaundry()
   const order = L.ujingOrder
   const busy = L.ujingBusy
-  const active = order ? ujingIsActiveStatus(order.status) : false
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    if (!active) return undefined
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [active])
-
   if (!order) return null
-
-  const remainSeconds =
-    order.status === '40' && order.remainTimeSeconds > 0
-      ? Math.max(
-          0,
-          order.remainTimeSeconds - Math.max(0, Math.floor((now - order.fetchedAt) / 1000)),
-        )
-      : 0
 
   const askPay = () => {
     if (busy) return
@@ -1003,11 +985,7 @@ function UjingOrderCard() {
         <DetailRow label="状态说明" value={order.statusText || ujingStatusLabel(order.status)} />
         <DetailRow label="金额" value={order.payPrice || (order.status === '10' ? '待确认' : '--')} />
         {order.status === '40' ? (
-          <DetailRow
-            label="剩余时间"
-            value={remainSeconds > 0 ? formatRemain(remainSeconds) : order.statusText || '洗衣中'}
-            accent
-          />
+          <LaundryCountdown order={order} detail />
         ) : null}
       </View>
 
@@ -1626,132 +1604,6 @@ function ShehuitongOrderCard() {
   )
 }
 
-function LoginCard({
-  provider,
-  onOpenLogin,
-  error,
-  text,
-}: {
-  provider: LaundryProviderId
-  onOpenLogin: () => void
-  error: string | null
-  text: string
-}) {
-  const { colors } = useTheme()
-  const styles = useStyles()
-  const isUjing = provider === 'ujing'
-  return (
-    <View>
-      {error ? <ErrorBox message={error} /> : null}
-      <GlassSurface
-        style={styles.loginCard}
-        contentStyle={styles.loginCardContent}
-        intensity={24}
-      >
-        <View
-          style={[
-            styles.loginIcon,
-            { backgroundColor: isUjing ? colors.indigoSoft : colors.skySoft },
-          ]}
-        >
-          {isUjing ? (
-            <WashingMachine size={26} color={colors.indigo} />
-          ) : (
-            <Shirt size={26} color={colors.sky} />
-          )}
-        </View>
-        <Text style={styles.loginTitle}>{isUjing ? '登录 U净洗衣' : '登录社慧通洗衣'}</Text>
-        <Text style={styles.loginText}>{text}</Text>
-        <PressableScale scaleTo={0.96} onPress={onOpenLogin} style={styles.primaryBtn}>
-          <Text style={styles.primaryBtnText}>
-            {isUjing ? '登录 U净洗衣' : '登录社慧通洗衣'}
-          </Text>
-        </PressableScale>
-        <Text style={styles.loginFootnote}>第三方非官方接入 · 登录态仅保存在本机</Text>
-      </GlassSurface>
-    </View>
-  )
-}
-
-function ErrorBox({ message }: { message: string }) {
-  const { colors } = useTheme()
-  const styles = useStyles()
-  return (
-    <View style={styles.warnBox}>
-      <AlertTriangle size={14} color={colors.amber} />
-      <Text style={styles.warnText}>{message}</Text>
-    </View>
-  )
-}
-
-function DetailRow({
-  label,
-  value,
-  accent = false,
-}: {
-  label: string
-  value: string
-  accent?: boolean
-}) {
-  const { colors } = useTheme()
-  const styles = useStyles()
-  return (
-    <View style={styles.detailRow}>
-      <Text style={styles.detailLabel}>{label}</Text>
-      <Text
-        style={[styles.detailValue, accent && { color: colors.indigo }]}
-        numberOfLines={1}
-      >
-        {value}
-      </Text>
-    </View>
-  )
-}
-
-function ActionButton({
-  label,
-  tone,
-  onPress,
-  loading = false,
-}: {
-  label: string
-  tone: 'primary' | 'soft' | 'danger'
-  onPress: () => void
-  loading?: boolean
-}) {
-  const { colors } = useTheme()
-  const styles = useStyles()
-  const bg =
-    tone === 'primary' ? colors.indigo : tone === 'danger' ? colors.redSoft : colors.surfaceAlt
-  const fg =
-    tone === 'primary' ? colors.onAccent : tone === 'danger' ? colors.red : colors.text
-  return (
-    <PressableScale
-      onPress={onPress}
-      disabled={loading}
-      style={[styles.actionBtn, { backgroundColor: bg }, loading && { opacity: 0.6 }]}
-    >
-      {loading ? (
-        <ActivityIndicator size="small" color={fg} />
-      ) : (
-        <Text style={[styles.actionBtnText, { color: fg }]} numberOfLines={1}>
-          {label}
-        </Text>
-      )}
-    </PressableScale>
-  )
-}
-
-function NoteCard({ lines }: { lines: string[] }) {
-  const styles = useStyles()
-  return (
-    <View style={styles.noteCard}>
-      <Text style={styles.noteTitle}>说明</Text>
-      <Text style={styles.noteText}>{lines.map((line) => `· ${line}`).join('\n')}</Text>
-    </View>
-  )
-}
-
 function LaundryLoginSheet({
   visible,
   provider,
@@ -1918,442 +1770,4 @@ function LaundryLoginSheet({
       </Text>
     </Sheet>
   )
-}
-
-function createStyles(colors: ThemeColors) {
-  return StyleSheet.create({
-    diagCopyBtn: {
-      marginTop: 8,
-      paddingVertical: 8,
-      borderRadius: 12,
-      borderWidth: StyleSheet.hairlineWidth,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    diagCopyText: { color: colors.muted, fontSize: 10.5, fontWeight: '600' },
-    switchOption: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 11,
-      padding: 12,
-      marginTop: 8,
-      borderRadius: 15,
-      borderWidth: 1,
-      borderColor: colors.line,
-      backgroundColor: colors.surfaceAlt,
-    },
-    switchOptionActive: {
-      borderColor: colors.indigo,
-      backgroundColor: colors.indigoSoft,
-    },
-    switchOptionIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    switchOptionTitle: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    switchOptionSub: { marginTop: 2, color: colors.muted, fontSize: 9.5, lineHeight: 14 },
-    switchCheck: {
-      width: 21,
-      height: 21,
-      borderRadius: 11,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    switchNote: {
-      marginTop: 11,
-      marginBottom: 4,
-      color: colors.subtle,
-      fontSize: 9,
-      fontFamily: 'sans-serif-medium',
-      lineHeight: 14,
-      textAlign: 'center',
-    },
-    providerTab: {
-      flex: 1,
-      height: 36,
-      borderRadius: 12,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 5,
-    },
-    providerTabActive: {
-      backgroundColor: colors.surface,
-      boxShadow: '0px 3px 8px rgba(0,0,0,0.1)',
-    },
-    providerTabText: { color: colors.muted, fontSize: 11.5, fontWeight: '700' },
-    providerTabTextActive: { color: colors.indigo, fontWeight: '800' },
-    loginCard: { marginTop: 8, borderRadius: 20 },
-    loginCardContent: { padding: 18, alignItems: 'center' },
-    loginIcon: {
-      width: 46,
-      height: 46,
-      borderRadius: 16,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    loginTitle: { marginTop: 10, color: colors.text, fontFamily: 'serif', fontSize: 17, fontWeight: '700' },
-    loginText: {
-      marginTop: 6,
-      color: colors.muted,
-      fontFamily: 'sans-serif',
-      fontSize: 11.5,
-      lineHeight: 17,
-      textAlign: 'center',
-    },
-    loginFootnote: { marginTop: 10, color: colors.subtle, fontSize: 9 },
-    accountCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      marginTop: 12,
-      padding: 12,
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    accountIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 13,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    accountTitle: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    accountSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    accountBalance: { marginTop: 2, color: colors.green, fontSize: 10.5, fontWeight: '800' },
-    iconButton: {
-      width: 32,
-      height: 32,
-      borderRadius: 11,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surfaceAlt,
-    },
-    warnBox: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 7,
-      marginTop: 10,
-      padding: 10,
-      borderRadius: 12,
-      backgroundColor: colors.amber + '22',
-    },
-    warnText: { flex: 1, color: colors.amber, fontSize: 10, lineHeight: 15 },
-    warnCard: {
-      marginTop: 10,
-      padding: 10,
-      borderRadius: 14,
-      backgroundColor: colors.amber + '22',
-    },
-    warnRow: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: 7,
-    },
-    warnActions: {
-      flexDirection: 'row',
-      justifyContent: 'flex-end',
-      gap: 8,
-      marginTop: 8,
-    },
-    warnActionBtn: {
-      height: 30,
-      paddingHorizontal: 11,
-      borderRadius: 10,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 4,
-      backgroundColor: colors.surface,
-    },
-    warnActionText: { fontSize: 10.5, fontWeight: '800' },
-    siteSearchRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      marginBottom: 8,
-    },
-    scanCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 11,
-      marginTop: 12,
-      padding: 14,
-      borderRadius: 20,
-      boxShadow: '0px 6px 14px rgba(0,0,0,0.12)',
-    },
-    scanIcon: {
-      width: 42,
-      height: 42,
-      borderRadius: 14,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: 'rgba(255,255,255,0.2)',
-    },
-    scanTitle: { color: '#fff', fontSize: 13.5, fontWeight: '800' },
-    scanSub: { marginTop: 3, color: 'rgba(255,255,255,0.82)', fontSize: 9.5 },
-    card: {
-      marginTop: 12,
-      padding: 14,
-      borderRadius: 20,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-      boxShadow: '0px 6px 14px rgba(0,0,0,0.05)',
-    },
-    cardHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-    cardHeadIcon: {
-      width: 38,
-      height: 38,
-      borderRadius: 13,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    cardTitle: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    cardSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    pill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 },
-    pillText: { fontSize: 9, fontWeight: '800' },
-    sectionLabel: {
-      marginTop: 12,
-      marginBottom: 6,
-      color: colors.muted,
-      fontSize: 10,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-    },
-    optionRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 9,
-      padding: 10,
-      marginBottom: 7,
-      borderRadius: 14,
-      borderWidth: 1,
-      borderColor: colors.line,
-      backgroundColor: colors.surfaceAlt,
-    },
-    optionRowActive: {
-      borderColor: colors.indigo,
-      backgroundColor: colors.indigoSoft,
-    },
-    optionName: { color: colors.text, fontSize: 11.5, fontWeight: '800' },
-    optionSub: { marginTop: 2, color: colors.muted, fontSize: 9 },
-    optionPrice: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    radio: {
-      width: 18,
-      height: 18,
-      borderRadius: 9,
-      borderWidth: 1.5,
-      borderColor: colors.subtle,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surface,
-    },
-    primaryBtn: {
-      marginTop: 10,
-      height: 44,
-      borderRadius: 14,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-      paddingHorizontal: 16,
-      backgroundColor: colors.indigo,
-    },
-    primaryBtnText: { color: colors.onAccent, fontSize: 12.5, fontWeight: '800' },
-    payNote: { marginTop: 8, color: colors.subtle, fontSize: 9, lineHeight: 14 },
-    hintText: { color: colors.green, fontSize: 9.5, marginTop: 4 },
-    errorText: { color: colors.red, fontSize: 9.5, marginTop: 4 },
-    detailBox: {
-      marginTop: 11,
-      paddingHorizontal: 11,
-      borderRadius: 14,
-      backgroundColor: colors.surfaceAlt,
-    },
-    detailRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 12,
-      paddingVertical: 8,
-    },
-    detailLabel: { color: colors.muted, fontSize: 9.5 },
-    detailValue: { flex: 1, textAlign: 'right', color: colors.text, fontSize: 10.5, fontWeight: '700' },
-    runningHint: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      marginTop: 9,
-      padding: 9,
-      borderRadius: 12,
-      backgroundColor: colors.indigoSoft,
-    },
-    runningHintText: { flex: 1, color: colors.indigo, fontSize: 9.5, lineHeight: 14 },
-    actionRow: { flexDirection: 'row', gap: 7, marginTop: 11 },
-    actionBtn: {
-      flex: 1,
-      height: 38,
-      borderRadius: 12,
-      alignItems: 'center',
-      justifyContent: 'center',
-      paddingHorizontal: 5,
-    },
-    actionBtnText: { fontSize: 11, fontWeight: '800' },
-    emptyCard: {
-      marginTop: 12,
-      padding: 18,
-      alignItems: 'center',
-      gap: 7,
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    emptyText: { color: colors.subtle, fontSize: 10, textAlign: 'center', lineHeight: 15 },
-    noteCard: {
-      marginTop: 12,
-      padding: 13,
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    noteTitle: { color: colors.text, fontSize: 11, fontWeight: '800' },
-    noteText: { marginTop: 6, color: colors.muted, fontSize: 9.5, lineHeight: 16 },
-    inputLabel: {
-      marginTop: 6,
-      marginBottom: 6,
-      color: colors.muted,
-      fontSize: 10.5,
-      fontFamily: 'sans-serif-medium',
-      fontWeight: '700',
-    },
-    inputWrap: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      height: 46,
-      paddingHorizontal: 12,
-      borderRadius: 13,
-      backgroundColor: colors.surfaceAlt,
-      marginBottom: 8,
-    },
-    input: { flex: 1, height: '100%', color: colors.text, fontSize: 13 },
-    codeBtn: {
-      paddingHorizontal: 11,
-      height: 32,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.indigoSoft,
-    },
-    codeBtnText: { color: colors.indigo, fontSize: 10.5, fontWeight: '800' },
-    loginNote: {
-      marginTop: 10,
-      marginBottom: 4,
-      color: colors.subtle,
-      fontSize: 9,
-      fontFamily: 'sans-serif-medium',
-      lineHeight: 14,
-    },
-    actionGrid: {
-      flexDirection: 'row',
-      gap: 8,
-      marginTop: 12,
-    },
-    actionTilePrimary: {
-      height: 50,
-      borderRadius: 16,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-      paddingHorizontal: 8,
-    },
-    actionTilePrimaryText: { color: '#fff', fontSize: 11.5, fontWeight: '800' },
-    actionTileSecondary: {
-      height: 50,
-      borderRadius: 16,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-      paddingHorizontal: 8,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    actionTileSecondaryText: { color: colors.indigo, fontSize: 11.5, fontWeight: '800' },
-    deviceList: {
-      marginTop: 8,
-      gap: 8,
-    },
-    deviceCard: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      padding: 11,
-      borderRadius: 18,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.line,
-    },
-    deviceMain: {
-      flex: 1,
-      minWidth: 0,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 9,
-    },
-    deviceIndex: {
-      width: 28,
-      height: 28,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      flexShrink: 0,
-    },
-    deviceIndexText: { fontSize: 11.5, fontWeight: '800' },
-    deviceName: { color: colors.text, fontSize: 12.5, fontWeight: '800' },
-    deviceSub: { marginTop: 2, color: colors.muted, fontSize: 9.5 },
-    deviceStatusRow: {
-      marginTop: 5,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
-    deviceLive: { flex: 1, color: colors.indigo, fontSize: 9.5, fontWeight: '700' },
-    deviceTools: { flexDirection: 'row', gap: 5, marginLeft: 6 },
-    deviceToolBtn: {
-      width: 28,
-      height: 28,
-      borderRadius: 10,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.surfaceAlt,
-    },
-    sheetLoading: {
-      paddingVertical: 24,
-      alignItems: 'center',
-      gap: 8,
-    },
-    sheetLoadingText: { color: colors.muted, fontSize: 10.5 },
-    sheetDeviceRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 9,
-      marginTop: 4,
-    },
-    sheetDeviceName: { flex: 1, minWidth: 0, color: colors.text, fontSize: 12.5, fontWeight: '800' },
-  })
-}
-
-function useStyles() {
-  const { colors } = useTheme()
-  return useMemo(() => createStyles(colors), [colors])
 }

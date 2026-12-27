@@ -1,3 +1,5 @@
+import { AgendaSettings } from '../../components/AgendaSettings'
+import { agenda } from '../../services/agenda'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { router, useFocusEffect } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
@@ -139,6 +141,7 @@ function ProfileScreen() {
   const { colors, mode, modeSetting, palette } = useTheme()
   const styles = useStyles()
   const insets = useSafeAreaInsets()
+  const [agendaOpen, setAgendaOpen] = useState(false)
   const [showPicker, setShowPicker] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
   const [libraryLogged, setLibraryLogged] = useState(false)
@@ -724,6 +727,23 @@ function ProfileScreen() {
               />
             </View>
           </View>
+
+          {agenda && (
+            <View style={[styles.listCard, { marginTop: 10, backgroundColor: colors.surface, borderColor: colors.line }]}>
+              <PressableScale accessibilityRole="button" onPress={() => setAgendaOpen(true)}
+                style={[styles.row, styles.rowLast]}>
+                <View style={[styles.rowIcon, { backgroundColor: colors.indigoSoft }]}>
+                  <Clock3 size={15} color={colors.indigo} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.rowLabel}>桌面课表与上课提醒</Text>
+                  <Text style={styles.rowSub}>添加小组件、设置系统通知</Text>
+                </View>
+                <ChevronRight size={16} color={colors.muted} />
+              </PressableScale>
+            </View>
+          )}
+          {agendaOpen && <AgendaSettings onClose={() => setAgendaOpen(false)} />}
 
           <Text style={styles.groupTitle}>外观与偏好</Text>
           <View

@@ -1,3 +1,4 @@
+import { agenda, syncAgenda } from '../services/agenda'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import {
@@ -233,6 +234,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void AsyncStorage.setItem(DATA_KEY, JSON.stringify(data)).catch(() => undefined)
   }, [data, hydrated])
 
+  const { courses, semesterStart, schedule } = data
+  useEffect(() => {
+    if (!hydrated || !agenda) return
+    const timer = setTimeout(() => {
+      void syncAgenda(courses, semesterStart, schedule).catch(() => {
+        console.warn('桌面课表同步失败，请在提醒设置中重试')
+      })
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [hydrated, courses, semesterStart, schedule])
+
   const persistSecrets = useCallback(async (next: JwxtLoginSecrets) => {
     secretsRef.current = next
     setSecrets(next)
@@ -334,6 +346,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setEhallSyncError(null)
     setEhallSyncTick(0)
     await Promise.all([
+      agenda?.configure(0).catch(() => undefined),
+      agenda?.sync('[]').catch(() => undefined),
       AsyncStorage.removeItem(DATA_KEY),
       clearJwxtSecrets(),
     ])
@@ -356,16 +370,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
 
+  const weatherBusy = useRef(false)
   const weatherForceRef = useRef(false)
 
   const refreshWeather = useCallback((force = false) => {
-    weatherForceRef.current = force === true
+    if (weatherBusy.current) return
+    weatherForceRef.current ||= force
     setWeatherTick((tick) => tick + 1)
   }, [])
 
   useEffect(() => {
     if (!hydrated) return
     let cancelled = false
+    weatherBusy.current = true
+    const controller = new AbortController()
     const location = SCHOOL_LOCATION
     const key = weatherLocationKey(location)
     const loadingTimer = setTimeout(() => {
@@ -391,10 +409,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         /* 忽略缓存解析失败 */
       }
 
+      if (cancelled) return
       // 缓存还在有效期内且不是手动强制刷新：直接使用，不再请求接口。
       if (
         cachedForecast &&
         !weatherForceRef.current &&
+        cachedForecast.updatedAt <= Date.now() &&
         Date.now() - cachedForecast.updatedAt < WEATHER_TTL_MS
       ) {
         clearTimeout(loadingTimer)
@@ -407,8 +427,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         let fresh: ForecastData
         if (hasQWeatherKey) {
           try {
-            fresh = await fetchQWeather(location, QWEATHER_API_KEY)
+            fresh = await fetchQWeather(location, QWEATHER_API_KEY, controller.signal)
           } catch (qweatherError) {
+            if (cancelled) return
             const reason = friendlyError(
               qweatherError,
               '和风天气请求失败。',
@@ -424,14 +445,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
               }
               return
             }
-            fresh = await fetchWeather(location)
+            fresh = await fetchWeather(location, controller.signal)
             fresh = { ...fresh, source: 'Open-Meteo（备用）' }
             if (!cancelled) {
               setWeatherError(`${reason} 已切换到备用天气源。`)
             }
           }
         } else {
-          fresh = await fetchWeather(location)
+          fresh = await fetchWeather(location, controller.signal)
         }
         if (cancelled) return
         setWeatherData(fresh)
@@ -444,10 +465,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           friendlyError(err, '天气更新失败，请下拉刷新重试。'),
         )
       }
-    })()
+    })().finally(() => {
+      clearTimeout(loadingTimer)
+      if (!cancelled) weatherBusy.current = false
+    })
 
     return () => {
       cancelled = true
+      weatherBusy.current = false
+      controller.abort()
       clearTimeout(loadingTimer)
     }
   }, [hydrated, weatherTick])
